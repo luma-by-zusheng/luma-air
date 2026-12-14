@@ -1,0 +1,122 @@
+blueprint:
+  name: Luma Air 三键遥控器 · 蓝牙 BTHome（实验）
+  description: >-
+    旧版兼容入口；新配置请使用 luma_air_unified.yaml，让 Wi-Fi / 蓝牙共用一份 HA 编排。
+    为三颗按键分别选择短按和长按动作；动作由 Home Assistant 执行。
+    先在 HA 添加遥控器。每台遥控器、每种连接方式只创建一份自动化，避免重复执行。
+    需要 HA 可用的蓝牙接收器或代理；选择已发现的 Luma Air 三键设备。
+    当前仅验证 HA 事件层，实板射频和电池功耗仍待验收。
+    未配置的动作不执行。此蓝图不依赖任何品牌、房间名称或固定实体 ID。
+  source_url: https://github.com/luma-by-zusheng/luma-air/blob/main/firmware/ha/blueprints/luma_air_bthome.yaml
+  domain: automation
+  homeassistant:
+    min_version: 2026.7.0
+  input:
+    remote:
+      name: 遥控器
+      selector:
+        device:
+          filter:
+            - integration: bthome
+    key_1_short:
+      name: 按键 1 · 短按
+      default: []
+      selector:
+        action: {}
+    key_1_long:
+      name: 按键 1 · 长按
+      default: []
+      selector:
+        action: {}
+    key_2_short:
+      name: 按键 2 · 短按
+      default: []
+      selector:
+        action: {}
+    key_2_long:
+      name: 按键 2 · 长按
+      default: []
+      selector:
+        action: {}
+    key_3_short:
+      name: 按键 3 · 短按
+      default: []
+      selector:
+        action: {}
+    key_3_long:
+      name: 按键 3 · 长按
+      default: []
+      selector:
+        action: {}
+mode: queued
+max: 20
+max_exceeded: warning
+triggers:
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input remote
+      event_class: button_1
+      event_type: press
+    id: key_1_short
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input remote
+      event_class: button_1
+      event_type: long_press
+    id: key_1_long
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input remote
+      event_class: button_2
+      event_type: press
+    id: key_2_short
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input remote
+      event_class: button_2
+      event_type: long_press
+    id: key_2_long
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input remote
+      event_class: button_3
+      event_type: press
+    id: key_3_short
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input remote
+      event_class: button_3
+      event_type: long_press
+    id: key_3_long
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: key_1_short
+        sequence: !input key_1_short
+      - conditions:
+          - condition: trigger
+            id: key_1_long
+        sequence: !input key_1_long
+      - conditions:
+          - condition: trigger
+            id: key_2_short
+        sequence: !input key_2_short
+      - conditions:
+          - condition: trigger
+            id: key_2_long
+        sequence: !input key_2_long
+      - conditions:
+          - condition: trigger
+            id: key_3_short
+        sequence: !input key_3_short
+      - conditions:
+          - condition: trigger
+            id: key_3_long
+        sequence: !input key_3_long

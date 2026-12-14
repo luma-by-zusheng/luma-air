@@ -1,0 +1,21 @@
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+
+All hardware schematics, PCB source files, Gerber/BOM/CPL manufacturing
+packages, 3D enclosure files (3MF/STL), CAD models, and documentation under
+`hardware/`, `enclosure/`, `docs/`, and `assets/` are licensed under:
+
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+(CC BY-NC-SA 4.0)
+
+Copyright (c) 2026 Zusheng (luma-by-zusheng)
+
+Official license text:
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+Key terms:
+- Attribution (BY): Give appropriate credit to Zusheng / luma-by-zusheng,
+  provide a link to the license, and indicate if changes were made.
+- NonCommercial (NC): You may not use the material for commercial purposes
+  (including selling PCBs, PCBA kits, 3D-printed enclosures, or assembled units).
+- ShareAlike (SA): If you remix, transform, or build upon the hardware or
+  enclosure, you must distribute your contributions under the same license.

@@ -1,0 +1,10 @@
+# First-board NVS keeps its location, so config, light programming and battery
+# history survive the migration to A/B OTA slots. This table was factory+app
+# before; the one-time migration needs a USB full flash, after which firmware
+# updates go over Wi-Fi via POST /api/ota (rollback stays on the other slot).
+# Name, Type, SubType, Offset, Size, Flags
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+otadata,  data, ota,     0x10000, 0x2000,
+ota_0,    app,  ota_0,   0x20000, 0x1b0000,
+ota_1,    app,  ota_1,   0x1d0000, 0x1b0000,

@@ -1,0 +1,184 @@
+blueprint:
+  name: Luma Air · Wi-Fi / 蓝牙统一编排
+  description: >-
+    三种入口共用六组 HA 动作，编排只保存在 HA。每台 Air 只创建一份此自动化，
+    迁移时停用旧蓝图。Wi-Fi 必须使用新版带 event_id / expires_at 的固件。
+    为每台 Air 单独创建最大长度 255 的文本辅助元素用于保存最近 8 个事件 ID，
+    请勿在其他自动化中写入；同一 ID 仅在此有界窗口内去重，不承诺永久 exactly-once。
+    消息超过有效期或辅助元素不可用时拒绝 Wi-Fi 动作。蓝牙由 BTHome 集成处理包序号。
+    MQTT topic 与 Wi-Fi device_id 从 Air 设置页复制；BTHome 设备可在发现后选择。
+    实板射频、目标设备和电池功耗仍需单独验收。
+  source_url: https://github.com/luma-by-zusheng/luma-air/blob/main/firmware/ha/blueprints/luma_air_unified.yaml
+  domain: automation
+  homeassistant:
+    min_version: 2026.7.0
+  input:
+    mqtt_topic:
+      name: Air MQTT 事件主题
+      default: luma/air/unconfigured/event
+      selector:
+        text: {}
+    wifi_device_id:
+      name: Air Wi-Fi 设备 ID
+      default: unconfigured
+      selector:
+        text: {}
+    ble_device:
+      name: Air BTHome 设备（可稍后选择）
+      default: ''
+      selector:
+        device:
+          filter:
+            - integration: bthome
+    dedup_helper:
+      name: 专用去重文本辅助元素（最大长度 255）
+      selector:
+        entity:
+          filter:
+            - domain: input_text
+    key_1_short:
+      name: 按键 1 · 短按
+      default: []
+      selector:
+        action: {}
+    key_1_long:
+      name: 按键 1 · 长按
+      default: []
+      selector:
+        action: {}
+    key_2_short:
+      name: 按键 2 · 短按
+      default: []
+      selector:
+        action: {}
+    key_2_long:
+      name: 按键 2 · 长按
+      default: []
+      selector:
+        action: {}
+    key_3_short:
+      name: 按键 3 · 短按
+      default: []
+      selector:
+        action: {}
+    key_3_long:
+      name: 按键 3 · 长按
+      default: []
+      selector:
+        action: {}
+mode: queued
+max: 20
+max_exceeded: warning
+variables:
+  dedup_helper: !input dedup_helper
+triggers:
+  - trigger: mqtt
+    topic: !input mqtt_topic
+    id: wifi_mqtt
+  - trigger: event
+    event_type: luma_air_button
+    event_data:
+      device_id: !input wifi_device_id
+    id: wifi_webhook
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input ble_device
+      event_class: button_1
+      event_type: press
+    id: key_1_short
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input ble_device
+      event_class: button_1
+      event_type: long_press
+    id: key_1_long
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input ble_device
+      event_class: button_2
+      event_type: press
+    id: key_2_short
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input ble_device
+      event_class: button_2
+      event_type: long_press
+    id: key_2_long
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input ble_device
+      event_class: button_3
+      event_type: press
+    id: key_3_short
+  - trigger: event
+    event_type: bthome_ble_event
+    event_data:
+      device_id: !input ble_device
+      event_class: button_3
+      event_type: long_press
+    id: key_3_long
+actions:
+  # All validation, de-duplication and helper writes run inside the serial queue.
+  # A condition at automation level would race concurrent incoming messages.
+  - variables:
+      wifi: "{{ trigger.id in ['wifi_mqtt', 'wifi_webhook'] }}"
+      message: >-
+        {{ trigger.payload_json | default({}) if trigger.id == 'wifi_mqtt'
+           else trigger.event.data if trigger.id == 'wifi_webhook' else {} }}
+  - condition: template
+    value_template: "{{ message is mapping }}"
+  - variables:
+      slot: >-
+        {{ message.get('action', '') if trigger.id == 'wifi_mqtt'
+           else 'key_' ~ (message.get('button', '') | string) ~ '_' ~ message.get('action', '')
+           if trigger.id == 'wifi_webhook' else trigger.id }}
+      event_id: "{{ message.get('event_id', '') if message is mapping else '' }}"
+      expires_at: "{{ message.get('expires_at', 0) | float(0) if message is mapping else 0 }}"
+  - condition: template
+    value_template: "{{ slot in ['key_1_short','key_1_long','key_2_short','key_2_long','key_3_short','key_3_long'] }}"
+  - condition: template
+    value_template: >-
+      {{ not wifi or (event_id is string and event_id | regex_match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{8}$')
+         and as_timestamp(now()) < expires_at <= as_timestamp(now()) + 6
+         and states(dedup_helper) not in ['unknown', 'unavailable']
+         and state_attr(dedup_helper, 'max') | int(0) >= 143
+         and event_id not in states(dedup_helper).split(',')) }}
+  - if:
+      - condition: template
+        value_template: "{{ wifi }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input dedup_helper
+        data:
+          value: "{{ (states(dedup_helper).split(',')[-7:] + [event_id]) | reject('equalto', '') | join(',') }}"
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ slot == 'key_1_short' }}"
+        sequence: !input key_1_short
+      - conditions:
+          - condition: template
+            value_template: "{{ slot == 'key_1_long' }}"
+        sequence: !input key_1_long
+      - conditions:
+          - condition: template
+            value_template: "{{ slot == 'key_2_short' }}"
+        sequence: !input key_2_short
+      - conditions:
+          - condition: template
+            value_template: "{{ slot == 'key_2_long' }}"
+        sequence: !input key_2_long
+      - conditions:
+          - condition: template
+            value_template: "{{ slot == 'key_3_short' }}"
+        sequence: !input key_3_short
+      - conditions:
+          - condition: template
+            value_template: "{{ slot == 'key_3_long' }}"
+        sequence: !input key_3_long

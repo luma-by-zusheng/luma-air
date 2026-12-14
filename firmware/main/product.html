@@ -1,0 +1,2516 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Luma Air</title>
+<style>
+:root{
+  --bg:#e9eaed;
+  --tx:#111114;
+  --sub:#5f6068;
+  --tile:#ffffffeb;
+  --sheet-solid:#f4f5f9f2;
+  --glass-solid:#ffffffeb;
+  --glass:#ffffff94;
+  --sheet:#f4f5f9e0;
+  --edge:#ffffffd8;
+  --fill:#7676801f;
+  --fill-strong:#76768033;
+  --line:#11111414;
+  --blue:#0071e3;
+  --ok:#248a3d;
+  --warn:#d96b00;
+  --err:#d73a32;
+  --spring:cubic-bezier(.2,1.15,.3,1);
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --bg:#0e0f11;
+    --tx:#f5f5f7;
+    --sub:#a1a1aa;
+    --tile:#26272ce8;
+    --sheet-solid:#1b1c21f5;
+    --glass-solid:#2b2c32f0;
+    --glass:#46464e78;
+    --sheet:#1c1c22e0;
+    --edge:#ffffff24;
+    --fill:#76768038;
+    --fill-strong:#76768052;
+    --line:#ffffff16;
+    --blue:#0a84ff;
+    --ok:#30d158;
+    --warn:#ff9f0a;
+    --err:#ff6961;
+  }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{min-height:100%;background:var(--bg);color:var(--tx)}
+body{
+  font:17px/1.35 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  overflow-x:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent;transition:transform .28s var(--spring),background .18s,opacity .18s}
+button:active:not(:disabled){transform:scale(.96)}
+button:disabled{opacity:.45;cursor:not-allowed;transform:none}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,summary:focus-visible{
+  outline:3px solid var(--blue);outline-offset:2px;
+}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+[hidden]{display:none!important}
+
+/* Glass surfaces only on floating controls; graceful solid fallback when unsupported */
+.glass{
+  background:var(--glass-solid);
+  box-shadow:inset 0 1px 0 var(--edge),inset 0 0 0 .5px var(--edge),0 8px 28px #0000001c;
+}
+dialog.glass{background:var(--sheet-solid)}
+@supports((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .glass{background:var(--glass);-webkit-backdrop-filter:blur(26px) saturate(1.7);backdrop-filter:blur(26px) saturate(1.7)}
+  dialog.glass{background:var(--sheet)}
+}
+@media(prefers-reduced-transparency:reduce){
+  .glass,dialog.glass{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:var(--sheet-solid)!important}
+}
+
+/* Global layout & strict 24px alignment grid */
+main{max-width:520px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column}
+main.home{
+  padding:calc(20px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+}
+main.setup{
+  padding:calc(16px + env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom));
+  min-height:100dvh;
+}
+main.center{
+  justify-content:center;align-items:center;text-align:center;gap:14px;
+  padding:calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+}
+
+header.top-bar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;transition:opacity .16s ease}
+body.sheet-open main>header.top-bar{opacity:0;pointer-events:none}
+.head-meta{min-width:0;flex:1}
+h1{font-size:34px;line-height:41px;letter-spacing:-.015em;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.state{
+  display:inline-flex;align-items:center;gap:7px;min-height:24px;
+  font-size:15px;line-height:24px;color:var(--sub);text-align:left;max-width:100%;
+}
+.state .dot{width:7px;height:7px;border-radius:4px;background:var(--ok);flex:none}
+.state.warn .dot{background:var(--warn)}
+.state.bad{color:var(--warn);font-weight:600;min-height:44px;margin:-8px 0 -10px;padding:6px 0}
+.state.bad .dot{background:var(--err)}
+.state span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.round{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;flex:none}
+
+/* Remote body — CAD-calibrated 111.6 x 37.6 mm (ratio 2.968), corner R8.0 (0.213W)
+   LED center at 0.380W; Key centers at 0.965W, 1.564W, 2.162W (pitch 0.598W).
+   padding-top = 0.666W, 3 rows * 0.598W = 1.794W, padding-bottom = 0.508W -> sum 2.968W. */
+.remote{
+  position:relative;
+  --w:148px;
+  --body:#b9531c;
+  --lamp:#cfe97a;
+  margin:auto 0;
+  padding:calc(var(--w)*.666) 0 calc(var(--w)*.508);
+}
+.remote::before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:var(--w);
+  border-radius:calc(var(--w)*.213);
+  background:
+    radial-gradient(90% 45% at 22% 6%,#ffffff2e,transparent 70%),
+    linear-gradient(94deg,
+      color-mix(in srgb,var(--body),#fff 22%),
+      var(--body) 7%,
+      var(--body) 56%,
+      color-mix(in srgb,var(--body),#000 14%) 93%,
+      color-mix(in srgb,var(--body),#000 30%));
+  box-shadow:
+    inset 0 2px 2px #ffffff5c,
+    inset 0 -4px 7px #00000045,
+    inset 0 0 0 .5px #00000040,
+    5px 2px 0 -1px color-mix(in srgb,var(--body),#fff 20%),
+    9px 5px 0 -2px color-mix(in srgb,var(--body),#000 18%),
+    11px 8px 0 -3px color-mix(in srgb,var(--body),#000 44%),
+    8px 18px 22px -6px #00000055,
+    0 44px 56px -24px #0000007a;
+}
+.remote::after{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:var(--w);
+  border-radius:calc(var(--w)*.213);
+  background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode:overlay;opacity:.48;pointer-events:none;
+}
+/* Frosted diffused lightbar window centered at 0.380W (no twin hot spots) */
+.led{
+  position:absolute;z-index:1;
+  left:calc(var(--w)*.22);
+  top:calc(var(--w)*.25);
+  width:calc(var(--w)*.56);
+  height:calc(var(--w)*.26);
+  border-radius:calc(var(--w)*.10);
+  overflow:hidden;
+  background:
+    radial-gradient(88% 82% at 50% 50%,
+      color-mix(in srgb,var(--lamp),#fff 18%) 0%,
+      color-mix(in srgb,var(--lamp),transparent 38%) 52%,
+      transparent 100%),
+    linear-gradient(168deg,#5d634d,#343929);
+  box-shadow:
+    inset 0 2.5px 6px #00000080,
+    inset 0 -1px 1px #ffffff38,
+    0 0 0 1.2px #00000050,
+    0 1.5px 0 1.2px #ffffff30,
+    0 0 18px -4px color-mix(in srgb,var(--lamp),transparent 42%);
+}
+.led.warn{--lamp:#ff6a55}
+.led.dim{
+  background:linear-gradient(168deg,#494c42,#2b2d26);
+  box-shadow:inset 0 2.5px 6px #00000088,inset 0 -1px 1px #ffffff24,0 0 0 1.2px #00000050,0 1.5px 0 1.2px #ffffff24;
+}
+
+.row{
+  position:relative;z-index:1;
+  display:grid;
+  grid-template-columns:var(--w) 40px minmax(0,1fr) 48px;
+  align-items:center;
+  width:100%;
+  height:calc(var(--w)*.598);
+  text-align:left;
+}
+.row:active{transform:none}
+.well{width:var(--w);height:100%;display:grid;place-items:center}
+.cap{
+  width:calc(var(--w)*.51);
+  height:calc(var(--w)*.475);
+  border-radius:calc(var(--w)*.11) calc(var(--w)*.11) 0 0;
+  border:2.5px solid #2a0f02a8;
+  border-bottom:0;
+  display:grid;place-items:center;
+  background:linear-gradient(180deg,#ffffff1a,#ffffff05 48%,transparent);
+  box-shadow:0 -1px 0 #00000030,inset 0 1.5px 0 #ffffff5c,inset 1px 0 0 #ffffff2c,inset -1px 0 0 #ffffff1a;
+  transition:transform .22s var(--spring),box-shadow .22s,border-color .22s,background .22s;
+}
+.row:active .cap,.row.sel .cap,.row.hw-down .cap{
+  transform:translateY(2.5px);
+  border-color:color-mix(in srgb,var(--ring),#000 8%);
+  background:linear-gradient(180deg,#0000002e,transparent 82%);
+  box-shadow:0 0 18px 1px color-mix(in srgb,var(--ring),transparent 25%),inset 0 0 18px color-mix(in srgb,var(--ring),transparent 50%);
+}
+.cap svg{
+  width:calc(var(--w)*.215);height:calc(var(--w)*.215);
+  color:#d0cbc6;stroke-width:1.9;
+  filter:drop-shadow(0 -.5px 0 #00000072) drop-shadow(0 .5px 0 #ffffff40);
+}
+.lead{width:16px;border-top:2px solid var(--ring);margin:0 8px 0 16px}
+.row.empty .lead{border-top-style:dashed}
+.label{position:relative;min-width:0}
+.label strong{
+  display:block;font-size:21px;line-height:28px;font-weight:600;letter-spacing:-.01em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.row.empty .label strong{color:var(--sub);font-weight:500}
+.label .more{
+  position:absolute;left:0;top:30px;right:0;
+  display:flex;gap:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  color:var(--sub);font-size:13px;line-height:18px;
+}
+.label .more span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.go{display:grid;place-items:center;width:48px;height:48px;color:var(--sub);opacity:.62}
+.go svg{width:18px;height:18px}
+
+/* Setup 2-step flow */
+.stage{flex:1;min-height:180px;display:grid;place-items:center;overflow:hidden;padding:12px 0}
+.stage .remote{--w:102px;width:var(--w);margin:0;transform:rotate(12deg)}
+.stage .row{display:block;height:calc(var(--w)*.598)}
+.panel{
+  background:var(--tile);border-radius:36px;padding:24px;
+  box-shadow:inset 0 0 0 .5px var(--edge),0 12px 40px #0000001c;
+}
+.step{color:var(--sub);font-size:14px;line-height:20px}
+.panel h2{font-size:27px;line-height:33px;margin:4px 0 8px;letter-spacing:-.015em}
+.desc{color:var(--sub);font-size:15px;line-height:22px;margin-bottom:10px}
+.notice{
+  padding:12px 14px;border-radius:18px;background:var(--fill);
+  font-size:14px;line-height:20px;color:var(--tx);margin:10px 0;
+}
+.notice.warn{color:var(--warn)}
+.notice.err{color:var(--err)}
+.notice a{color:inherit;font-weight:600;text-decoration:underline;word-break:break-all}
+
+.primary,.second,.danger-btn{
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  width:100%;min-height:52px;padding:12px 18px;border-radius:26px;
+  margin-top:10px;font-size:16px;font-weight:600;text-decoration:none;text-align:center;
+}
+.primary{background:var(--tx);color:var(--bg)}
+.second{background:var(--fill);color:var(--tx)}
+.danger-btn{background:color-mix(in srgb,var(--err),transparent 86%);color:var(--err)}
+
+.field{width:100%;min-height:50px;border-radius:18px;background:var(--fill);padding:0 16px;margin-top:8px;font-size:16px}
+.field-row{display:flex;gap:8px;align-items:center;margin-top:8px}
+.field-row .field{margin-top:0;flex:1;min-width:0}
+.chip-btn{
+  min-height:44px;min-width:44px;padding:0 14px;border-radius:16px;
+  background:var(--fill);font-size:14px;font-weight:600;white-space:nowrap;flex:none;
+}
+.chip-btn[aria-pressed=true]{background:var(--tx);color:var(--bg)}
+.check-row{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:8px;font-size:15px;color:var(--sub);cursor:pointer}
+.check-row input[type=checkbox]{width:20px;height:20px;accent-color:var(--tx);flex:none}
+
+.nets{display:flex;flex-direction:column;gap:4px;max-height:216px;overflow:auto;margin:6px 0}
+.nets button{
+  display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:0 14px;
+  border-radius:16px;text-align:left;font-size:15px;
+}
+.nets button[aria-checked=true]{background:var(--fill-strong);font-weight:600}
+.nets svg{width:18px;height:18px;color:var(--sub)}
+.nets .net-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nets .net-meta{font-size:12px;color:var(--sub);flex:none}
+
+/* Modal sheet — top-aligned with pinned header; #sh-close aligns pixel-for-pixel with #open-settings */
+dialog{
+  border:0;outline:0;color:var(--tx);
+  width:min(calc(100% - 16px),504px);max-width:none;
+  max-height:calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  margin:calc(8px + env(safe-area-inset-top)) auto auto;
+  border-radius:36px;padding:0;overflow:hidden;
+}
+dialog[open]{display:flex;flex-direction:column;animation:sheetIn .26s var(--spring)}
+dialog::backdrop{background:#00000054}
+@keyframes sheetIn{from{opacity:0;transform:translateY(-8px) scale(.985)}to{opacity:1;transform:none}}
+
+.dh{flex:none;display:grid;grid-template-columns:48px 1fr 48px;align-items:center;text-align:center;padding:12px 16px 12px;font-weight:600;font-size:17px}
+.sheet-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:2px 18px 18px}
+.dh-title{display:inline-flex;align-items:center;justify-content:center;gap:10px}
+.pos{display:flex;flex-direction:column;gap:3px}
+.pos i{width:6px;height:6px;border-radius:3px;background:var(--fill-strong)}
+.pos i.on{background:var(--tx)}
+
+/* Segmented control */
+.seg{position:relative;display:grid;grid-template-columns:repeat(3,1fr);background:var(--fill);border-radius:26px;padding:4px}
+.seg i{position:absolute;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/3);border-radius:22px;transition:transform .38s var(--spring)}
+.seg button{position:relative;min-height:44px;font-size:15px;font-weight:600;z-index:1}
+
+/* Action picker grid inside key sheet */
+.search-bar{display:flex;gap:8px;margin-top:12px;align-items:center}
+.search-bar .field{margin-top:0;min-height:44px;border-radius:22px;font-size:15px}
+.op-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:10px;padding:8px 12px;border-radius:20px;background:var(--tile);
+  box-shadow:inset 0 0 0 .5px var(--edge);
+}
+.op-bar .op-label{font-size:13px;color:var(--sub);white-space:nowrap}
+.op-pills{display:flex;gap:6px}
+.op-pills button{min-height:36px;padding:0 12px;border-radius:18px;font-size:14px;font-weight:600;background:var(--fill)}
+.op-pills button[aria-pressed=true]{background:var(--tx);color:var(--bg)}
+
+.grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+  margin-top:12px;padding:2px 0;
+}
+.act{
+  display:flex;align-items:center;gap:10px;min-height:68px;padding:10px 12px;
+  border-radius:24px;background:var(--tile);text-align:left;min-width:0;
+  box-shadow:inset 0 0 0 .5px var(--edge);
+}
+.act[aria-pressed=true]{box-shadow:inset 0 0 0 2.5px var(--c)}
+.act .ico{
+  width:38px;height:38px;border-radius:50%;display:grid;place-items:center;
+  background:var(--c);color:#fff;flex:none;
+}
+.act.is-none .ico{background:var(--fill-strong);color:var(--sub)}
+.act .ico svg{width:19px;height:19px}
+.act .act-txt{min-width:0;flex:1}
+.act .act-name{display:block;font-size:15px;font-weight:600;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.act .act-tag{display:block;font-size:12px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Settings cards & list items */
+.card{background:var(--tile);border-radius:26px;margin-bottom:10px;padding:4px 16px;box-shadow:inset 0 0 0 .5px var(--edge)}
+.li{
+  display:flex;justify-content:space-between;align-items:center;gap:12px;
+  width:100%;min-height:54px;text-align:left;font-size:16px;
+}
+.li + .li{border-top:1px solid var(--line)}
+.li-val{color:var(--sub);font-size:15px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:58%}
+.sw{display:flex;gap:8px;align-items:center}
+.sw button{width:44px;height:44px;border-radius:22px;background:var(--k);border:3px solid var(--tile)}
+.sw button[aria-pressed=true]{box-shadow:0 0 0 2px var(--tx)}
+
+/* QR & Auth box */
+.qr-wrap{
+  margin-top:12px;padding:16px;border-radius:24px;background:var(--tile);text-align:center;
+  box-shadow:inset 0 0 0 .5px var(--edge);
+}
+.qr-wrap img{display:block;width:196px;height:196px;margin:0 auto 10px;border-radius:16px;background:#fff;padding:8px;object-fit:contain}
+.qr-wrap.expired img{opacity:.25;filter:grayscale(1)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+
+/* Slider & OTA progress */
+.range-wrap{padding:12px 0}
+.range-head{display:flex;justify-content:space-between;align-items:center;font-size:15px;margin-bottom:10px}
+input[type=range]{
+  -webkit-appearance:none;appearance:none;width:100%;height:36px;background:transparent;cursor:pointer;
+}
+input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:var(--fill-strong)}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;width:28px;height:28px;border-radius:50%;
+  background:var(--tx);margin-top:-10px;box-shadow:0 2px 8px #00000038;
+}
+.btn-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.btn-pair .second{margin-top:0}
+.prog{height:8px;border-radius:4px;background:var(--fill-strong);overflow:hidden;margin:10px 0 4px}
+.prog i{display:block;height:100%;background:var(--tx);border-radius:4px;transition:width .25s ease}
+
+details.fold{margin-top:12px;border-radius:22px;background:var(--tile);padding:12px 16px;box-shadow:inset 0 0 0 .5px var(--edge)}
+details.fold summary{list-style:none;display:flex;justify-content:space-between;align-items:center;min-height:36px;font-size:15px;font-weight:600;cursor:pointer}
+details.fold summary::-webkit-details-marker{display:none}
+details.fold summary::after{content:"＋";color:var(--sub);font-weight:400}
+details.fold[open] summary::after{content:"－"}
+
+.status{text-align:center;color:var(--sub);font-size:13px;line-height:19px;margin-top:10px;min-height:18px}
+.status.err{color:var(--err)}
+.status.ok{color:var(--ok)}
+
+/* Personal-edition dual-die LED preview & bindings inside settings sheet */
+.led-stage{
+  display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:22px;
+  background:#151618;color:#f5f5f7;margin-bottom:10px;
+  box-shadow:inset 0 0 0 .5px #ffffff1f,0 6px 20px #00000028;
+}
+.led-win{
+  display:grid;grid-template-columns:1fr 1fr;gap:2px;width:64px;height:30px;padding:3px;
+  border-radius:10px;background:#0a0b0c;flex:none;box-shadow:inset 0 1px 4px #000;
+}
+.led-win i{display:block;border-radius:6px;opacity:.08;transition:opacity .06s linear}
+.led-win i:first-child{background:radial-gradient(circle at 50% 50%,#ff8573,#e63928 70%);box-shadow:0 0 12px #ff4d38}
+.led-win i:last-child{background:radial-gradient(circle at 50% 50%,#eeff9c,#9ad424 70%);box-shadow:0 0 12px #c8eb6a}
+.led-meta{min-width:0;flex:1}
+.led-meta strong{display:block;font-size:14px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.led-meta span{display:block;font-size:12px;color:#a1a1aa;margin-top:2px}
+.led-stage .chip-btn{background:#ffffff1f;color:#fff;min-height:38px;padding:0 12px}
+.led-stage .chip-btn[aria-pressed=true]{background:#fff;color:#111114}
+.led-bind-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.led-bind-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--sub)}
+.led-bind-field select{width:100%;min-height:42px;border-radius:14px;background:var(--fill);padding:0 10px;font-size:14px;color:var(--tx)}
+.fx-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.fx-row:first-child{border-top:0}
+.fx-info{min-width:0;flex:1}
+.fx-info strong{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fx-info span{display:block;font-size:12px;color:var(--sub)}
+.fx-acts{display:flex;gap:6px;flex:none}
+.fx-acts button{min-height:34px;padding:0 10px;border-radius:12px;background:var(--fill);font-size:13px;font-weight:600}
+.choice-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.choice-row button{min-height:36px;padding:0 12px;border-radius:16px;background:var(--fill);font-size:13px;font-weight:600}
+.choice-row button[aria-pressed=true]{background:var(--tx);color:var(--bg)}
+.batt-card{background:var(--tile);border-radius:22px;padding:14px 16px;margin-top:10px;box-shadow:inset 0 0 0 .5px var(--edge)}
+.batt-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.batt-head strong{font-size:15px}
+.batt-head span{font-size:13px;color:var(--sub)}
+.batt-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+.batt-stat{background:var(--fill);border-radius:14px;padding:8px 10px}
+.batt-stat span{display:block;font-size:11px;color:var(--sub)}
+.batt-stat strong{display:block;font-size:14px;margin-top:2px;font-variant-numeric:tabular-nums}
+.trend-svg{width:100%;height:132px;display:block;margin-top:12px}
+.trend-grid{stroke:var(--line);stroke-width:1}
+.trend-charge{fill:var(--ok);opacity:.14}
+.trend-area{fill:var(--ok);opacity:.16;stroke:none}
+.trend-line{fill:none;stroke:var(--ok);stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.trend-dot{fill:var(--ok)}
+.trend-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--sub);margin-top:4px;font-variant-numeric:tabular-nums}
+.code-area{width:100%;min-height:130px;border-radius:16px;background:var(--fill);padding:12px;margin-top:8px;font:13px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--tx);border:0;resize:vertical}
+@media(max-width:360px){.led-bind-grid{grid-template-columns:1fr}}
+.spin{
+  width:28px;height:28px;border-radius:50%;border:3px solid var(--fill-strong);border-top-color:var(--tx);
+  animation:sp .8s linear infinite;
+}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+@media(max-width:360px){
+  .remote{--w:132px}
+  main.home{padding-left:18px;padding-right:18px}
+  .label strong{font-size:19px}
+}
+@media(prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<main id="app" class="center"><i class="spin" aria-hidden="true"></i><p class="status">正在连接 Luma Air…</p></main>
+<dialog id="sheet" class="glass" aria-label="设置面板"></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const app=$('app'),sheet=$('sheet');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const svg=d=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+
+const I={
+  home:'M3 11l9-8 9 8M5 10v10h14V10',
+  moon:'M21 13A9 9 0 1111 3a7 7 0 0010 10z',
+  sun:'M12 7a5 5 0 100 10 5 5 0 000-10zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+  bulb:'M9 18h6M10 21h4M12 3a6 6 0 00-3 11v1h6v-1a6 6 0 00-3-11z',
+  power:'M12 3v8M6 6a9 9 0 1012 0',
+  wind:'M3 8h11a3 3 0 10-3-3M3 12h15a3 3 0 11-3 3M3 16h8a2.5 2.5 0 11-2.5 2.5',
+  spark:'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
+  none:'M6 12h12',
+  gear:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4',
+  x:'M6 6l12 12M18 6L6 18',
+  back:'M15 5l-7 7 7 7',
+  next:'M9 5l7 7-7 7',
+  wifi:'M3 9a14 14 0 0118 0M6 13a9 9 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01'
+};
+
+/* CAD key cap icons: Key 1 sun, Key 2 house, Key 3 moon */
+const KEY_ICONS=[svg(I.sun),svg(I.home),svg(I.moon)];
+const SHELLS={暖橙:'#b9531c',深灰:'#54585e',浅灰:'#989b9f'};
+const GROUPS=['programs','double_programs','long_programs'];
+const G_LABELS=['短按','双击','长按'];
+
+let shell='暖橙';
+try{const saved=localStorage.getItem('luma_shell');if(SHELLS[saved])shell=saved;}catch(_){}
+
+/* App state */
+let bundle=null,setup=null,otaInfo=null,otaCheck=null;
+let view='loading'; /* loading | offline | wifi | service | home */
+let sheetCtx={kind:null,sub:null,keyIdx:0,gestureIdx:0,opener:null};
+let targets=[],targetsMore=false,targetsLoading=false,targetQuery='',targetSeq=0;
+let wifiList=[],wifiScanning=false,wifiTesting=false,wifiStartedAt=0,wifiHidden=false,wifiSelected='',wifiScanTimer=null;
+let mijiaPollTimer=null,mijiaTickTimer=null,mijiaDeadlineMs=0,mijiaSessionId=0,mijiaStarting=false,mijiaMode='web',mijiaPopup=null,mijiaPopupRedirected=false,mijiaQrData=null,mijiaHintText='',mijiaHintErr=false;
+let otaPollTimer=null,ledPreviewTimer=null,statusTimer=null,keepaliveTimer=null,savingKey=false,pollFailCount=0;
+let lastUserInteractionMs=Date.now(),lastKeepaliveMs=0,keepaliveCapped=false;
+let prevKeyCounts=[0,0,0];
+let ledPatterns=[],ledCustoms=[],ledPatternsLoaded=false;
+let localSlots=null,localScanList=[],localScanning=false,localKeyIdx=0,offlineInfo=null;
+let ledPreviewMode=1,ledPreviewPlaying=false,ledPreviewRaf=0,ledPreviewStart=0,ledPreviewId=0,ledRenewTimer=null;
+let fxDraft={name:'',light:'both',pattern:'breathe',pair:'sync',brightness:65};
+const LED_PROFILES=['标准','夜间','极简'];
+const LED_EVENT_HOOKS=[
+  ['press_mode','按键按下'],['pending_mode','命令执行中'],['sent_mode','已发送'],
+  ['success_mode','已确认'],['uncertain_mode','未确认'],['failure_mode','执行失败'],
+  ['offline_mode','Wi-Fi 离线']
+];
+const LED_BATT_HOOKS=[
+  ['batt_full_mode','75–100%'],['batt_75_mode','50–75%'],['batt_50_mode','25–50%'],['batt_low_mode','25% 以下']
+];
+const LED_POWER_HOOKS=[
+  ['active_mode','活动期'],['idle_power_mode','空闲期'],['sleep_mode','休眠期']
+];
+
+/* HTTP helper */
+async function api(path,body){
+  const ctrl=new AbortController();
+  const ms=path==='/api/ha/link'?45000:path==='/api/ota'?120000:path==='/api/mijia/targets'||path==='/api/ota/check'?30000:path==='/api/bootstrap'?6000:10000;
+  const timer=setTimeout(()=>ctrl.abort(),ms);
+  const opt={signal:ctrl.signal,cache:'no-store'};
+  if(body!==undefined){
+    opt.method='POST';
+    if(body instanceof Blob){opt.body=body;opt.headers={'Content-Type':'application/octet-stream'};}
+    else{opt.body=JSON.stringify(body);opt.headers={'Content-Type':'application/json'};}
+  }
+  try{
+    const res=await fetch(path,opt);
+    const txt=await res.text();
+    let data={};
+    try{data=txt?JSON.parse(txt):{};}catch(_){data={error:txt};}
+    if(!res.ok)throw Error(data.error||`请求失败 (${res.status})`);
+    if(body!==undefined&&path!=='/api/keepalive'){
+      lastKeepaliveMs=Date.now();
+      keepaliveCapped=false;
+    }
+    return data;
+  }catch(e){
+    if(e.name==='AbortError')throw Error('设备响应超时，请确认在同一局域网。');
+    if(e instanceof TypeError&&(bundle?.config?.wifi_idle_s||0)>0){
+      throw Error('设备已进入省电休眠，短按任意实体键即可唤醒（无需按住 3 秒），唤醒后可重试保存。');
+    }
+    throw e;
+  }finally{clearTimeout(timer);}
+}
+
+function setShell(name){
+  if(!SHELLS[name])return;
+  shell=name;
+  try{localStorage.setItem('luma_shell',name);}catch(_){}
+  document.querySelectorAll('.remote').forEach(el=>el.style.setProperty('--body',SHELLS[name]));
+  if(sheet.open&&sheetCtx.kind==='settings'&&!sheetCtx.sub)renderSettings();
+}
+
+/* Visual mapping for scene/device color + icon */
+function haFriendlyName(ent){
+  if(!ent)return'';
+  const pools=[bundle?.ha?.available_scenes,targets];
+  for(const arr of pools){
+    if(!Array.isArray(arr))continue;
+    const hit=arr.find(x=>x&&(x.id===ent||x.entity===ent||x.entity_id===ent));
+    if(hit&&hit.name)return String(hit.name).replace(/\s{2,}/g,' ').trim();
+  }
+  return'';
+}
+function actionVisual(item){
+  if(!item)return{icon:'none',color:'#8e8e93'};
+  const ent=String(item.entity||item.entity_id||item.id||'');
+  const disp=actionDisplayName(item);
+  const name=(disp+' '+ent).toLowerCase();
+  const spec=String(item.spec_type||'').toLowerCase();
+  const isScene=item.kind==='scene'||/^scene\.|^script\./.test(ent);
+  if(/睡|晚安|夜|休|关灯|moon/.test(name))return{icon:'moon',color:'#5e5ce6'};
+  if(/净化|风扇|空调|新风|air-purifier/.test(name+spec))return{icon:'wind',color:'#20a894'};
+  if(/插座|功率|开关|outlet|switch/.test(name+spec))return{icon:'power',color:'#20a894'};
+  if(/回家|日常|离家|出门|客厅|家/.test(name)&&isScene)return{icon:'home',color:'#ff9500'};
+  if(/氛围|电影|阅读|暖|太阳|晨/.test(name))return{icon:'sun',color:'#ff9500'};
+  if(/灯|光|light/.test(name+spec))return{icon:'bulb',color:'#d99800'};
+  return isScene?{icon:'spark',color:'#ff9500'}:{icon:'power',color:'#20a894'};
+}
+
+function routeKind(){
+  if(!bundle)return'mijia';
+  const r=bundle.ha?.route;
+  if(r===3)return'mijia';
+  if(r===2)return'mqtt';
+  return'ha';
+}
+
+function serviceLinked(){
+  if(!bundle)return false;
+  const r=routeKind();
+  if(r==='mijia')return!!bundle.mijia?.linked;
+  if(r==='mqtt')return!!bundle.status?.mqtt_connected||!!bundle.config?.mqtt_host;
+  return!!bundle.ha?.linked;
+}
+
+function isMijiaExpired(){
+  if(!bundle||bundle.config?.ble_only||bundle.status?.ble_only||routeKind()!=='mijia')return false;
+  return!bundle.mijia?.linked;
+}
+
+function currentProgramsSource(){
+  if(!bundle)return{programs:[[],[],[]],double_programs:[[],[],[]],long_programs:[[],[],[]]};
+  return routeKind()==='mijia'?(bundle.mijia||{programs:[[],[],[]],double_programs:[[],[],[]],long_programs:[[],[],[]]}):bundle.ha;
+}
+
+function gestureList(keyIdx,gIdx){
+  const src=currentProgramsSource();
+  const arr=src[GROUPS[gIdx]];
+  return Array.isArray(arr)&&Array.isArray(arr[keyIdx])?arr[keyIdx]:[];
+}
+
+function actionDisplayName(item){
+  if(!item)return'';
+  if(item.name)return String(item.name).replace(/\s{2,}/g,' ').trim();
+  const ent=item.entity||item.entity_id||(routeKind()==='ha'?item.id:'');
+  if(ent){
+    const friendly=haFriendlyName(ent);
+    if(friendly)return friendly;
+    return String(ent).replace(/^[^.]+\./,'');
+  }
+  return item.id||'已绑定';
+}
+
+function targetIdKey(t){
+  if(!t)return'';
+  if(routeKind()==='mijia'){
+    return t.kind==='prop'?`prop:${t.id}:${t.siid||2}:${t.piid||1}`:`scene:${t.id}`;
+  }
+  return String(t.entity_id||t.entity||t.id||'');
+}
+
+function opLabel(op){
+  if(op==='on'||op==='turn_on')return'打开';
+  if(op==='off'||op==='turn_off')return'关闭';
+  if(op==='toggle')return'切换';
+  return'执行';
+}
+
+function reducedMotion(){return matchMedia('(prefers-reduced-motion:reduce)').matches;}
+
+function flashRemoteLed(color){
+  const led=$('led');
+  if(!led||reducedMotion())return;
+  led.animate([
+    {boxShadow:`0 0 26px 8px ${color}`,filter:'brightness(1.35)'},
+    {boxShadow:'0 0 18px -4px color-mix(in srgb,var(--lamp),transparent 42%)',filter:'brightness(1)'}
+  ],{duration:820,easing:'ease-out'});
+}
+
+function triggerHardwareConfirmLed(){
+  if(!bundle?.led)return;
+  const b=bundle.led.idle_brightness??100;
+  api('/api/led/preview',{
+    mode:9,
+    channel_a:bundle.led.channel_a??8,
+    channel_b:bundle.led.channel_b??85,
+    red_channel:bundle.led.red_channel??0,
+    profile:bundle.led.profile??0,
+    idle_brightness:Math.max(b,15)
+  }).catch(()=>{});
+}
+
+function remoteStageHtml(){
+  const warn=isMijiaExpired()||!!bundle?.status?.battery_low;
+  return`<div class="stage"><div class="remote" style="--body:${SHELLS[shell]}"><i class="led${warn?' warn':''}"></i>${KEY_ICONS.map(ic=>`<div class="row"><span class="well"><span class="cap">${ic}</span></span></div>`).join('')}</div></div>`;
+}
+
+/* ==================== HOME VIEW ==================== */
+function renderHome(){
+  view='home';
+  app.className='home';
+  const name=bundle?.config?.device_name||'Luma Air';
+  const st=bundle?.status||{};
+  const r=routeKind();
+  const expired=isMijiaExpired();
+  const batt=typeof st.battery_percent==='number'&&st.battery_percent>=0?` · ${st.battery_percent}%`:'';
+  const bleMode=!!(bundle?.config?.ble_only||st.ble_only);
+  const svcText=bleMode?'蓝牙 BLE 模式':(r==='mijia'?(bundle.mijia?.home_name?`米家 · ${bundle.mijia.home_name}`:'米家'):r==='mqtt'?(st.mqtt_connected?'MQTT 已连接':'MQTT 连接中'):(bundle.ha?.linked?'Home Assistant':'未连接服务'));
+  const onlineText=bleMode?`蓝牙 BLE · Wi-Fi 临时管理中${batt}`:(st.wifi_connected?`在线 · ${svcText}${batt}`:'正在连接 Wi-Fi…');
+  const warnLed=expired||!!st.battery_low||(!bleMode&&!st.wifi_connected);
+
+  app.innerHTML=
+    `<header class="top-bar">`+
+      `<div class="head-meta">`+
+        `<h1>${esc(name)}</h1>`+
+        (expired
+          ?`<button type="button" class="state bad" id="expired-btn"><i class="dot" aria-hidden="true"></i><span>米家未登录或已失效，点此处理</span></button>`
+          :`<p class="state${!st.wifi_connected||st.battery_low?' warn':''}"><i class="dot" aria-hidden="true"></i><span>${esc(onlineText)}</span></p>`)+
+      `</div>`+
+      `<button type="button" class="round glass" id="open-settings" aria-label="设置">${svg(I.gear)}</button>`+
+    `</header>`+
+    `<div class="remote" style="--body:${SHELLS[shell]}">`+
+      `<i class="led${warnLed?' warn':''}${(bundle?.led?.idle_brightness??100)===0&&!warnLed?' dim':''}" id="led"></i>`+
+      [0,1,2].map(i=>renderKeyRowHtml(i)).join('')+
+    `</div>`;
+
+  $('open-settings').onclick=e=>openSettings(null,e.currentTarget);
+  const exp=$('expired-btn');
+  if(exp)exp.onclick=e=>openSettings('mijia',e.currentTarget);
+  app.querySelectorAll('.row').forEach((btn,i)=>{
+    btn.onclick=()=>openKeySheet(i,btn);
+  });
+}
+
+function renderKeyRowHtml(i){
+  const isMqtt=routeKind()==='mqtt';
+  const customName=(bundle?.config?.key_names?.[i]||'').trim();
+  const shortList=gestureList(i,0);
+  const dblList=gestureList(i,1);
+  const longList=gestureList(i,2);
+  const primaryItem=shortList[0]||null;
+  const active=isMqtt||!!primaryItem;
+  const vis=isMqtt?{icon:'spark',color:'#20a894'}:actionVisual(primaryItem);
+  const title=customName||(isMqtt?`MQTT 按键 ${i+1}`:(primaryItem?actionDisplayName(primaryItem)+(shortList.length>1?` +${shortList.length-1}`:''):'未设置'));
+  const subParts=[];
+  if(!isMqtt){
+    if(customName&&primaryItem)subParts.push(`短按 ${actionDisplayName(primaryItem)}`);
+    if(dblList[0])subParts.push(`双击 ${actionDisplayName(dblList[0])}`);
+    if(longList[0])subParts.push(`长按 ${actionDisplayName(longList[0])}`);
+  }else{
+    subParts.push('MQTT 事件触发');
+  }
+  const ring=active?vis.color:'var(--fill-strong)';
+  const aria=`按键 ${i+1}，${title}${subParts.length?'，'+subParts.join('，'):''}`;
+  return`<button type="button" class="row${active?'':' empty'}" style="--c:${vis.color};--ring:${ring}" aria-label="${esc(aria)}" data-key="${i}">`+
+    `<span class="well"><span class="cap">${KEY_ICONS[i]}</span></span>`+
+    `<span class="lead" aria-hidden="true"></span>`+
+    `<span class="label"><strong>${esc(title)}</strong><span class="more">${subParts.map(t=>`<span>${esc(t)}</span>`).join('')}</span></span>`+
+    `<span class="go" aria-hidden="true">${svg(I.next)}</span>`+
+  `</button>`;
+}
+
+function patchHomeRows(){
+  if(view!=='home')return;
+  [0,1,2].forEach(i=>{
+    const btn=app.querySelector(`.row[data-key="${i}"]`);
+    if(!btn)return;
+    const tmp=document.createElement('div');
+    tmp.innerHTML=renderKeyRowHtml(i);
+    const fresh=tmp.firstElementChild;
+    fresh.onclick=()=>openKeySheet(i,fresh);
+    if(btn.classList.contains('sel'))fresh.classList.add('sel');
+    btn.replaceWith(fresh);
+  });
+}
+
+/* ==================== SETUP 2-STEP FLOW ==================== */
+function renderSetupWifi(){
+  view='wifi';
+  app.className='setup';
+  const st=bundle?.status||{};
+  const onAp=location.hostname==='192.168.4.1';
+  const lanIp=st.wifi_ip||setup?.ip||'';
+  const connected=!!st.wifi_connected&&!!lanIp;
+  const savedSsid=bundle?.config?.wifi_ssid||'';
+  if(!wifiSelected&&savedSsid)wifiSelected=savedSsid;
+
+  let bodyHtml=`<p class="step">第 1 步，共 2 步</p><h2>选择 Wi-Fi</h2>`;
+  if(connected&&onAp){
+    bodyHtml+=`<div class="notice">已连接家庭网络 <b>${esc(savedSsid)}</b>。请把手机/电脑切回家庭 Wi-Fi，再打开：<br><a href="http://${esc(lanIp)}/">http://${esc(lanIp)}/</a></div>`;
+  }else{
+    bodyHtml+=`<p class="desc">选择 2.4 GHz 家庭 Wi-Fi，连接后即可配置米家和按键。</p>`;
+  }
+
+  if(!wifiHidden){
+    bodyHtml+=`<div class="nets" role="radiogroup" aria-label="附近的 Wi-Fi">`+
+      (wifiList.length
+        ?wifiList.map(n=>{
+            const sel=wifiSelected===n.ssid;
+            return`<button type="button" role="radio" aria-checked="${sel}" data-ssid="${esc(n.ssid)}">${svg(I.wifi)}<span class="net-name">${esc(n.ssid)}</span><span class="net-meta">${n.open?'无密码':''} ${n.rssi?n.rssi+' dBm':''}</span></button>`;
+          }).join('')
+        :`<p class="status">${wifiScanning?'正在扫描附近的 2.4G 网络…':'暂未扫描到网络，可重新扫描或手动输入。'}</p>`)+
+    `</div>`;
+    bodyHtml+=`<div class="btn-pair"><button type="button" class="second" id="btn-rescan"${wifiScanning?' disabled':''}>${wifiScanning?'扫描中…':'重新扫描'}</button><button type="button" class="second" id="btn-hidden">输入隐藏网络</button></div>`;
+  }else{
+    bodyHtml+=`<input class="field" id="wifi-ssid-in" placeholder="网络名称 (SSID)" value="${esc(wifiSelected)}" autocomplete="off">`;
+    bodyHtml+=`<button type="button" class="second" id="btn-show-list">返回附近网络列表</button>`;
+  }
+
+  const chosenObj=wifiList.find(x=>x.ssid===wifiSelected);
+  const isOpen=!!chosenObj?.open;
+  if(!isOpen){
+    bodyHtml+=`<div class="field-row"><input class="field" id="wifi-pass-in" type="password" placeholder="${wifiSelected&&wifiSelected===savedSsid&&bundle?.config?.wifi_password_saved?'已保存密码（留空沿用）':'Wi-Fi 密码'}" autocomplete="current-password"><button type="button" class="chip-btn" id="btn-toggle-pw" aria-pressed="false">显示</button></div>`;
+  }
+  bodyHtml+=`<label class="check-row"><input type="checkbox" id="wifi-open-in"${isOpen?' checked':''}><span>开放网络（无密码）</span></label>`;
+  bodyHtml+=`<p class="status" id="wifi-st" role="status"></p>`;
+  bodyHtml+=`<button type="button" class="primary" id="btn-join"${wifiTesting?' disabled':''}>${wifiTesting?'正在连接…':(connected?'下一步：连接家庭服务':'加入网络')}</button>`;
+  if(connected&&!onAp){
+    bodyHtml+=`<button type="button" class="second" id="btn-rejoin">更换并重新连接上方网络</button>`;
+  }
+
+  app.innerHTML=remoteStageHtml()+`<section class="panel">${bodyHtml}</section>`;
+
+  app.querySelectorAll('.nets button[data-ssid]').forEach(b=>{
+    b.onclick=()=>{wifiSelected=b.dataset.ssid;renderSetupWifi();};
+  });
+  const rs=$('btn-rescan');if(rs)rs.onclick=()=>startWifiScan(true);
+  const hd=$('btn-hidden');if(hd)hd.onclick=()=>{wifiHidden=true;renderSetupWifi();$('wifi-ssid-in')?.focus();};
+  const sl=$('btn-show-list');if(sl)sl.onclick=()=>{wifiHidden=false;renderSetupWifi();};
+  const tp=$('btn-toggle-pw');
+  if(tp)tp.onclick=()=>{
+    const inp=$('wifi-pass-in');if(!inp)return;
+    const show=inp.type==='password';inp.type=show?'text':'password';
+    tp.textContent=show?'隐藏':'显示';tp.setAttribute('aria-pressed',String(show));
+  };
+  const join=$('btn-join');
+  if(join)join.onclick=()=>{
+    if(connected&&!onAp&&!wifiTesting){renderSetupService();return;}
+    submitWifiForm();
+  };
+  const rejoin=$('btn-rejoin');
+  if(rejoin)rejoin.onclick=()=>submitWifiForm();
+
+  if(!wifiList.length&&!wifiScanning)startWifiScan(false);
+}
+
+function renderSetupService(){
+  view='service';
+  app.className='setup';
+  const onAp=location.hostname==='192.168.4.1';
+  const lanIp=bundle?.status?.wifi_ip||setup?.ip||'';
+  const ready=serviceLinked();
+
+  let h=`<p class="step">第 2 步，共 2 步</p><h2>连接米家</h2>`+
+    `<p class="desc">登录后，三颗按键就能直接控制你的米家场景、灯光和开关。</p>`;
+  if(onAp){
+    h+=`<div class="notice warn">当前正连着设备热点，无法访问小米外网授权。请切回家庭 Wi-Fi，再打开 ${lanIp?`<a href="http://${esc(lanIp)}/">http://${esc(lanIp)}/</a>`:'设备局域网地址'} 继续。</div>`;
+  }
+  if(ready){
+    const label=routeKind()==='mijia'?`已登录米家（${bundle.mijia?.home_name||'我的家庭'}）`:routeKind()==='mqtt'?'已配置自有 MQTT':'已接入 Home Assistant';
+    h+=`<div class="notice">${esc(label)}</div>`;
+    h+=`<button type="button" class="primary" id="btn-finish">进入控制台</button>`;
+  }else{
+    h+=`<button type="button" class="primary" id="svc-mijia-web"${onAp||mijiaStarting?' disabled':''}>${mijiaStarting&&mijiaMode==='web'?'正在准备小米授权…':'用小米账号登录'}</button>`;
+    h+=`<button type="button" class="second" id="svc-mijia-qr"${onAp||mijiaStarting?' disabled':''}>${mijiaStarting&&mijiaMode==='qr'?'正在生成二维码…':'用米家 App 扫码'}</button>`;
+    h+=renderMijiaInlineBoxHtml();
+    h+=`<button type="button" class="second" id="svc-other">使用其他平台（HA / MQTT）</button>`;
+  }
+  if(mijiaHintText)h+=`<p class="status${mijiaHintErr?' err':''}" id="mijia-st" role="status">${esc(mijiaHintText)}</p>`;
+  else h+=`<p class="status" id="mijia-st" role="status"></p>`;
+  h+=`<button type="button" class="second" id="svc-back-wifi">返回更换 Wi-Fi</button>`;
+
+  app.innerHTML=remoteStageHtml()+`<section class="panel">${h}</section>`;
+
+  const fin=$('btn-finish');
+  if(fin)fin.onclick=async()=>{
+    fin.disabled=true;
+    try{await api('/api/setup/finish',{});setup.complete=true;renderHome();}
+    catch(e){setMsg('mijia-st',e.message,true);fin.disabled=false;}
+  };
+  const mw=$('svc-mijia-web');if(mw)mw.onclick=()=>startMijiaAuth('web');
+  const mq=$('svc-mijia-qr');if(mq)mq.onclick=()=>startMijiaAuth('qr');
+  const so=$('svc-other');if(so)so.onclick=e=>openSettings('other',e.currentTarget);
+  const bw=$('svc-back-wifi');if(bw)bw.onclick=()=>{stopMijiaPoll();renderSetupWifi();};
+  bindMijiaBoxButtons();
+}
+
+/* ==================== WI-FI SCAN & CONNECT ==================== */
+async function startWifiScan(force){
+  if(wifiScanning)return;
+  wifiScanning=true;
+  if(view==='wifi')renderSetupWifi();
+  if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='wifi')renderSettings();
+  try{
+    if(force||!wifiList.length)await api('/api/wifi/scan',{});
+    for(let tries=0;tries<12;tries++){
+      const r=await api('/api/wifi/scan');
+      if(Array.isArray(r.networks)&&r.networks.length){
+        wifiList=r.networks;
+        if(!wifiSelected&&wifiList[0])wifiSelected=wifiList[0].ssid;
+      }
+      if(!r.scanning)break;
+      await new Promise(res=>setTimeout(res,700));
+    }
+  }catch(_){}
+  finally{
+    wifiScanning=false;
+    if(view==='wifi')renderSetupWifi();
+    if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='wifi')renderSettings();
+  }
+}
+
+async function submitWifiForm(){
+  const ssid=(wifiHidden?($('wifi-ssid-in')?.value||''):wifiSelected).trim();
+  const pass=$('wifi-pass-in')?.value||'';
+  const open=!!$('wifi-open-in')?.checked;
+  if(!ssid||new TextEncoder().encode(ssid).length>32){setMsg('wifi-st','网络名称需为 1–32 字节。',true);return;}
+  if(ssid!==bundle?.config?.wifi_ssid&&!pass&&!open){setMsg('wifi-st','请输入这个网络的 Wi-Fi 密码。',true);return;}
+  wifiTesting=true;wifiStartedAt=Date.now();
+  setMsg('wifi-st',`正在连接 ${ssid}…`);
+  try{
+    await api('/api/config/wifi',{ssid,password:pass,clear_password:open});
+    if(bundle?.config)bundle.config.wifi_ssid=ssid;
+    pollStatus();
+  }catch(e){
+    wifiTesting=false;
+    setMsg('wifi-st',e.message,true);
+  }
+}
+
+/* ==================== MIJIA AUTH (WEB + QR, NO-REFERRER, SMOOTH 120s TTL) ==================== */
+function stopMijiaPoll(){
+  if(mijiaPollTimer){clearInterval(mijiaPollTimer);mijiaPollTimer=null;}
+  if(mijiaTickTimer){clearInterval(mijiaTickTimer);mijiaTickTimer=null;}
+}
+function fmtTtl(sec){const s=Math.max(0,Math.ceil(sec||0));return`${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;}
+function updateMijiaCountdownDom(){
+  if(!mijiaDeadlineMs)return;
+  const rem=Math.max(0,(mijiaDeadlineMs-Date.now())/1000);
+  const el=$('mijia-ttl'),box=$('mijia-box');
+  if(!el)return;
+  if(rem<=0){
+    if(box)box.classList.add('expired');
+    el.textContent=mijiaMode==='qr'?'二维码已过期，请点击刷新':'本次授权已过期，请重新发起';
+  }else{
+    if(box)box.classList.remove('expired');
+    el.textContent=mijiaMode==='qr'?`二维码有效剩余 ${fmtTtl(rem)}`:`等待小米授权确认 · 剩余 ${fmtTtl(rem)}`;
+  }
+}
+function syncMijiaDeadline(remSec){
+  const target=Date.now()+Math.max(0,Number(remSec||0))*1000;
+  if(!mijiaDeadlineMs||Math.abs(target-mijiaDeadlineMs)>3000)mijiaDeadlineMs=target;
+  updateMijiaCountdownDom();
+  if(!mijiaTickTimer)mijiaTickTimer=setInterval(updateMijiaCountdownDom,500);
+}
+function renderMijiaInlineBoxHtml(){
+  if(!mijiaQrData)return'';
+  const authUrl=mijiaQrData.login_url||mijiaQrData.qr;
+  if(mijiaMode==='qr'){
+    return`<div class="qr-wrap" id="mijia-box">`+
+      `<img src="${esc(mijiaQrData.qr)}" alt="米家登录二维码" referrerpolicy="no-referrer">`+
+      `<p class="status" id="mijia-ttl" role="status"></p>`+
+      `<div class="btn-pair"><button type="button" class="second" id="mijia-retry">刷新二维码</button><a class="second" href="${esc(authUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">改用网页打开</a></div>`+
+    `</div>`;
+  }
+  return`<div class="qr-wrap" id="mijia-box">`+
+    `<p class="desc" style="margin:0 0 6px">如浏览器未自动弹出小米登录页，请点下方按钮打开：</p>`+
+    `<a class="primary" href="${esc(authUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">前往小米网页授权</a>`+
+    `<p class="status" id="mijia-ttl" role="status"></p>`+
+    `<button type="button" class="second" id="mijia-retry">重新生成授权链接</button>`+
+  `</div>`;
+}
+function bindMijiaBoxButtons(){
+  const r=$('mijia-retry');
+  if(r)r.onclick=()=>startMijiaAuth(mijiaMode);
+  updateMijiaCountdownDom();
+}
+function refreshMijiaHostView(){
+  if(view==='service')renderSetupService();
+  else if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='mijia')renderSettings();
+}
+async function pollMijiaQr(){
+  try{
+    const r=await api('/api/mijia/qr/status');
+    if(r.state==='waiting_scan'&&r.qr){
+      if(r.session_id&&r.session_id!==mijiaSessionId){
+        mijiaSessionId=r.session_id;mijiaDeadlineMs=0;mijiaPopupRedirected=false;
+      }
+      mijiaQrData=r;
+      syncMijiaDeadline(r.remaining_s);
+      const authUrl=r.login_url||r.qr;
+      if(mijiaMode==='web'&&mijiaPopup&&!mijiaPopup.closed&&!mijiaPopupRedirected){
+        mijiaPopupRedirected=true;
+        try{
+          const doc=mijiaPopup.document;
+          if(doc&&doc.head){
+            let meta=doc.querySelector('meta[name=referrer]');
+            if(!meta){meta=doc.createElement('meta');meta.name='referrer';meta.content='no-referrer';doc.head.append(meta);}
+            const a=doc.createElement('a');a.href=authUrl;a.rel='noreferrer';a.referrerPolicy='no-referrer';
+            doc.body.append(a);a.click();
+          }else{mijiaPopup.location.replace(authUrl);}
+        }catch(_){}
+      }
+      mijiaHintText=mijiaMode==='web'?'授权通道已就绪，请在新窗口完成小米登录确认…':'请用米家 App 扫描上方二维码并确认登录…';
+      mijiaHintErr=false;
+      refreshMijiaHostView();
+    }else if(r.state==='completing'){
+      mijiaHintText='已确认授权，正在同步米家家庭信息…';mijiaHintErr=false;
+      setMsg('mijia-st',mijiaHintText);
+    }else if(r.state==='linked'||r.linked){
+      stopMijiaPoll();mijiaStarting=false;mijiaDeadlineMs=0;mijiaQrData=null;
+      if(mijiaPopup&&!mijiaPopup.closed){try{mijiaPopup.close();}catch(_){}}
+      mijiaPopup=null;
+      await api('/api/ha/route',{route:3}).catch(()=>{});
+      bundle.ha.route=3;
+      bundle.mijia=await api('/api/mijia');
+      mijiaHintText='已接入米家账号。';mijiaHintErr=false;
+      if(!setup?.complete){
+        await api('/api/setup/finish',{}).catch(()=>{});
+        if(setup)setup.complete=true;
+        if(sheet.open)sheet.close();
+        renderHome();
+      }else{
+        renderHome();
+        if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='mijia')renderSettings();
+      }
+    }else if(r.state==='error'){
+      stopMijiaPoll();mijiaStarting=false;mijiaDeadlineMs=0;mijiaQrData=null;
+      if(mijiaPopup&&!mijiaPopup.closed){try{mijiaPopup.close();}catch(_){}}
+      mijiaPopup=null;
+      mijiaHintText=r.error||'登录未完成，请重试。';mijiaHintErr=true;
+      refreshMijiaHostView();
+    }
+  }catch(_){}
+}
+async function startMijiaAuth(mode){
+  if(location.hostname==='192.168.4.1'){
+    mijiaHintText='请先切回家庭 Wi-Fi，再用局域网地址登录米家。';mijiaHintErr=true;
+    refreshMijiaHostView();return;
+  }
+  stopMijiaPoll();
+  mijiaMode=mode;mijiaStarting=true;mijiaDeadlineMs=0;mijiaSessionId=0;mijiaPopupRedirected=false;mijiaQrData=null;
+  if(mode==='web'){
+    try{
+      mijiaPopup=window.open('about:blank','_blank');
+      if(mijiaPopup&&mijiaPopup.document){
+        mijiaPopup.document.open();
+        mijiaPopup.document.write('<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>正在连接小米授权…</title></head><body style="font-family:system-ui,sans-serif;padding:28px;background:#e9eaed;color:#111114"><p>正在与设备建立小米授权长连接，约 2–3 秒后自动跳转…</p></body></html>');
+        mijiaPopup.document.close();
+      }
+    }catch(_){mijiaPopup=null;}
+  }else{mijiaPopup=null;}
+  mijiaHintText=mode==='web'?'正在建立小米授权长连接，完成后自动打开授权页…':'正在建立小米扫码长连接，约 2–3 秒…';
+  mijiaHintErr=false;
+  refreshMijiaHostView();
+  try{
+    await api('/api/mijia/qr/start',{});
+    mijiaStarting=false;
+    mijiaPollTimer=setInterval(pollMijiaQr,2400);
+    await pollMijiaQr();
+  }catch(e){
+    mijiaStarting=false;
+    if(mijiaPopup&&!mijiaPopup.closed){try{mijiaPopup.close();}catch(_){}}
+    mijiaPopup=null;
+    mijiaHintText=e.message;mijiaHintErr=true;
+    refreshMijiaHostView();
+  }
+}
+
+/* ==================== MODAL SHEET CORE ==================== */
+function openModal(fromEl){
+  if(fromEl)sheetCtx.opener=fromEl;
+  document.body.classList.add('sheet-open');
+  if(!sheet.open)sheet.showModal();
+}
+function sheetHead(titleHtml,backAction){
+  return`<div class="dh">`+
+    (backAction?`<button type="button" class="round glass" id="sh-back" aria-label="返回">${svg(I.back)}</button>`:'<span></span>')+
+    `<span class="dh-title">${titleHtml}</span>`+
+    `<button type="button" class="round glass" id="sh-close" aria-label="关闭">${svg(I.x)}</button>`+
+  `</div>`;
+}
+function setSheet(titleHtml,bodyHtml,backFn){
+  sheet.innerHTML=sheetHead(titleHtml,!!backFn)+`<div class="sheet-body">${bodyHtml}</div>`;
+  bindSheetChrome(backFn);
+}
+function bindSheetChrome(backFn){
+  const cl=$('sh-close');if(cl)cl.onclick=()=>sheet.close();
+  const bk=$('sh-back');if(bk&&backFn)bk.onclick=backFn;
+}
+sheet.addEventListener('click',e=>{
+  if(e.target!==sheet)return;
+  const r=sheet.getBoundingClientRect();
+  if(e.clientY<r.top||e.clientY>r.bottom||e.clientX<r.left||e.clientX>r.right)sheet.close();
+});
+sheet.addEventListener('close',()=>{
+  document.body.classList.remove('sheet-open');
+  document.querySelectorAll('.row.sel').forEach(el=>el.classList.remove('sel'));
+  if(sheetCtx.kind==='settings'&&sheetCtx.sub==='mijia')stopMijiaPoll();
+  if(sheetCtx.kind==='settings'&&sheetCtx.sub==='ota'&&otaPollTimer){clearInterval(otaPollTimer);otaPollTimer=null;}
+  if(sheetCtx.kind==='settings'&&sheetCtx.sub==='led'){stopLedLivePreview(true);}
+  const op=sheetCtx.opener;
+  sheetCtx.kind=null;sheetCtx.sub=null;sheetCtx.opener=null;
+  if(op&&document.contains(op))op.focus({preventScroll:true});
+});
+
+function setMsg(id,text,isErr,isOk){
+  const el=$(id);if(!el)return;
+  el.textContent=text||'';
+  el.className='status'+(isErr?' err':isOk?' ok':'');
+}
+
+/* ==================== KEY ACTION SHEET (TAP-TO-SAVE) ==================== */
+function openKeySheet(keyIdx,rowEl){
+  sheetCtx={kind:'key',sub:null,keyIdx,gestureIdx:0,opener:rowEl};
+  document.querySelectorAll('.row.sel').forEach(el=>el.classList.remove('sel'));
+  if(rowEl)rowEl.classList.add('sel');
+  targetQuery='';
+  renderKeySheet();
+  openModal(rowEl);
+  if(routeKind()!=='mqtt')loadTargets(false,false);
+}
+
+function renderKeySheet(){
+  const ki=sheetCtx.keyIdx,gi=sheetCtx.gestureIdx;
+  const isMqtt=routeKind()==='mqtt';
+  const posDots=`<span class="pos" aria-hidden="true">${[0,1,2].map(n=>`<i class="${n===ki?'on':''}"></i>`).join('')}</span>`;
+  const keyName=(bundle?.config?.key_names?.[ki]||'').trim();
+
+  let h='';
+  if(isMqtt){
+    h+=`<div class="notice">当前使用自有 MQTT 模式，按键短按 / 双击 / 长按会直接通过 MQTT 事件主题上报。</div>`;
+  }else{
+    h+=`<div class="seg" role="tablist" aria-label="按键手势">`+
+      `<i class="glass" id="seg-thumb" style="transform:translateX(${gi*100}%)"></i>`+
+      G_LABELS.map((lb,j)=>`<button type="button" role="tab" aria-selected="${j===gi}" data-g="${j}">${lb}</button>`).join('')+
+    `</div>`;
+    h+=`<div class="search-bar">`+
+      `<input class="field" id="act-search" type="search" placeholder="${routeKind()==='mijia'?'搜索米家场景、灯具或开关':'搜索 Home Assistant 实体或场景'}" value="${esc(targetQuery)}">`+
+      `<button type="button" class="chip-btn" id="act-refresh"${targetsLoading?' disabled':''}>${targetsLoading?'加载中':'刷新'}</button>`+
+    `</div>`;
+    h+=`<div id="op-slot"></div>`;
+    h+=`<div class="grid" id="act-grid"></div>`;
+    h+=`<button type="button" class="second" id="act-more" hidden>加载更多</button>`;
+  }
+
+  const curList=gestureList(ki,gi);
+  let defStatus=isMqtt?'可在下方修改按键显示名称':'点选即保存，设备顶部灯条会闪一次黄绿确认';
+  if(!isMqtt&&curList.length>1)defStatus=`当前手势含 ${curList.length} 个动作，点选新动作将替换为主动作`;
+  if(!isMqtt&&ki===1&&gi===2)defStatus='按住 0.7–3 秒松手触发长按；持续按住满 3 秒将开启配网热点';
+
+  h+=`<p class="status" id="key-st" role="status">${esc(defStatus)}</p>`;
+  h+=`<details class="fold"><summary>按键名称（可选）</summary>`+
+    `<div class="field-row"><input class="field" id="key-name-in" maxlength="32" placeholder="留空则显示绑定动作名" value="${esc(keyName)}"><button type="button" class="chip-btn" id="key-name-save">保存</button></div>`+
+  `</details>`;
+
+  setSheet(`${posDots}<span>按键 ${ki+1}</span>`,h,null);
+
+  if(!isMqtt){
+    sheet.querySelectorAll('.seg button').forEach(b=>{
+      b.onclick=()=>{
+        sheetCtx.gestureIdx=Number(b.dataset.g);
+        $('seg-thumb').style.transform=`translateX(${sheetCtx.gestureIdx*100}%)`;
+        sheet.querySelectorAll('.seg button').forEach((x,n)=>x.setAttribute('aria-selected',String(n===sheetCtx.gestureIdx)));
+        const cl=gestureList(ki,sheetCtx.gestureIdx);
+        if(ki===1&&sheetCtx.gestureIdx===2)setMsg('key-st','按住 0.7–3 秒松手触发长按；持续按住满 3 秒将开启配网热点');
+        else if(cl.length>1)setMsg('key-st',`当前手势含 ${cl.length} 个动作，点选新动作将替换为主动作`);
+        else setMsg('key-st','点选即保存，设备顶部灯条会闪一次黄绿确认');
+        renderActionGrid();
+      };
+    });
+    const sr=$('act-search');
+    let deb=null;
+    sr.oninput=()=>{
+      targetQuery=sr.value.trim();
+      clearTimeout(deb);
+      deb=setTimeout(()=>loadTargets(false,false),260);
+    };
+    $('act-refresh').onclick=()=>loadTargets(true,false);
+    $('act-more').onclick=()=>loadTargets(false,true);
+    renderActionGrid();
+  }
+
+  const ns=$('key-name-save');
+  if(ns)ns.onclick=async()=>{
+    ns.disabled=true;
+    const names=[...(bundle.config.key_names||['','',''])];
+    names[ki]=$('key-name-in').value.trim();
+    try{
+      await api('/api/config/names',{key_names:names});
+      bundle.config.key_names=names;
+      patchHomeRows();
+      setMsg('key-st','按键名称已保存',false,true);
+    }catch(e){setMsg('key-st',e.message,true);}
+    finally{ns.disabled=false;}
+  };
+}
+
+function renderActionGrid(){
+  const grid=$('act-grid'),opSlot=$('op-slot'),moreBtn=$('act-more');
+  if(!grid)return;
+  const ki=sheetCtx.keyIdx,gi=sheetCtx.gestureIdx;
+  const r=routeKind();
+  const list=gestureList(ki,gi);
+  const activeItem=list[0]||null;
+  const activeKey=targetIdKey(activeItem);
+
+  /* Render quick op selector for controllable device (Mijia prop or HA light/switch) */
+  let opHtml='';
+  if(activeItem){
+    const isMijiaDev=r==='mijia'&&activeItem.kind==='prop';
+    const isHaDev=r==='ha'&&/^(light|switch)\./.test(String(activeItem.entity_id||activeItem.entity||activeItem.id||''));
+    if(isMijiaDev||isHaDev){
+      const curOp=isMijiaDev?(activeItem.op||'toggle'):(activeItem.service||'toggle');
+      const ops=isMijiaDev?[['toggle','切换'],['on','打开'],['off','关闭']]:[['toggle','切换'],['turn_on','打开'],['turn_off','关闭']];
+      opHtml=`<div class="op-bar"><span class="op-label">${esc(actionDisplayName(activeItem))} · 动作</span><div class="op-pills">`+
+        ops.map(([v,lb])=>`<button type="button" aria-pressed="${curOp===v}" data-op="${v}">${lb}</button>`).join('')+
+      `</div></div>`;
+    }
+  }
+  opSlot.innerHTML=opHtml;
+  opSlot.querySelectorAll('button[data-op]').forEach(b=>{
+    b.onclick=()=>saveDeviceOp(b.dataset.op);
+  });
+
+  if(r==='mijia'&&!bundle.mijia?.linked){
+    grid.innerHTML='';
+    setMsg('key-st','尚未登录米家，请先在设置中完成授权。',true);
+    moreBtn.hidden=true;
+    return;
+  }
+  if(r==='ha'&&!bundle.ha?.linked){
+    grid.innerHTML='';
+    setMsg('key-st','尚未连接 Home Assistant，请先在设置中完成接入。',true);
+    moreBtn.hidden=true;
+    return;
+  }
+
+  /* Merge currently bound item if not in current search page so user always sees selection */
+  const merged=[...targets];
+  if(activeItem&&!merged.some(t=>targetIdKey(t)===activeKey)){
+    merged.unshift(activeItem);
+  }
+
+  let cards=`<button type="button" class="act is-none" style="--c:#8e8e93" aria-pressed="${!activeItem}" data-none="1">`+
+    `<span class="ico">${svg(I.none)}</span><span class="act-txt"><span class="act-name">无</span><span class="act-tag">不触发动作</span></span></button>`;
+
+  if(targetsLoading&&!merged.length){
+    cards+=`<div class="act" style="grid-column:span 2;justify-content:center;color:var(--sub)"><i class="spin" style="width:20px;height:20px;border-width:2.5px"></i><span>正在读取设备与场景…</span></div>`;
+  }else{
+    for(const t of merged){
+      const tk=targetIdKey(t);
+      const vis=actionVisual(t);
+      const sel=!!activeItem&&tk===activeKey;
+      const isScene=t.kind==='scene'||/^scene\.|^script\./.test(String(t.entity_id||t.entity||t.id||''));
+      const tag=isScene?'场景':(sel?`设备 · ${opLabel(activeItem.op||activeItem.service||'toggle')}`:'设备');
+      cards+=`<button type="button" class="act" style="--c:${vis.color}" aria-pressed="${sel}" data-tk="${esc(tk)}">`+
+        `<span class="ico">${svg(I[vis.icon])}</span>`+
+        `<span class="act-txt"><span class="act-name">${esc(actionDisplayName(t))}</span><span class="act-tag">${esc(tag)}</span></span>`+
+      `</button>`;
+    }
+    if(!merged.length&&!targetsLoading){
+      cards+=`<div class="act" style="grid-column:span 2;justify-content:center;color:var(--sub)"><span>未找到匹配的场景或设备，可换关键词或点击刷新</span></div>`;
+    }
+  }
+  grid.innerHTML=cards;
+  moreBtn.hidden=!targetsMore||targetsLoading;
+
+  grid.querySelector('button[data-none]')?.addEventListener('click',()=>pickAction(null));
+  grid.querySelectorAll('button[data-tk]').forEach(b=>{
+    const tk=b.dataset.tk;
+    const item=merged.find(t=>targetIdKey(t)===tk);
+    if(item)b.onclick=()=>pickAction(item);
+  });
+}
+
+async function loadTargets(forceRefresh,append){
+  const r=routeKind();
+  if((r==='mijia'&&!bundle?.mijia?.linked)||(r==='ha'&&!bundle?.ha?.linked)){renderActionGrid();return;}
+  const seq=++targetSeq;
+  targetsLoading=true;
+  const rf=$('act-refresh');if(rf){rf.disabled=true;rf.textContent='加载中';}
+  if(!append)renderActionGrid();
+  try{
+    const offset=append?targets.length:0;
+    const payload=r==='mijia'
+      ?{query:targetQuery,offset,refresh:!!forceRefresh}
+      :{query:targetQuery,offset};
+    const res=await api(r==='mijia'?'/api/mijia/targets':'/api/ha/targets',payload);
+    if(seq!==targetSeq)return;
+    const items=Array.isArray(res.items)?res.items:[];
+    targets=append?[...targets,...items]:items;
+    targetsMore=!!res.more;
+  }catch(e){
+    if(seq===targetSeq)setMsg('key-st',e.message,true);
+  }finally{
+    if(seq===targetSeq){
+      targetsLoading=false;
+      const rf2=$('act-refresh');if(rf2){rf2.disabled=false;rf2.textContent='刷新';}
+      renderActionGrid();
+    }
+  }
+}
+
+function buildActionEntry(t,opOverride){
+  const r=routeKind();
+  if(r==='mijia'){
+    if(t.kind==='scene'){
+      return{kind:'scene',id:t.id,name:t.name,op:'run',home_id:t.home_id||'',owner_uid:t.owner_uid||0};
+    }
+    return{kind:'prop',id:t.id,name:t.name,op:opOverride||'toggle',siid:t.siid||2,piid:t.piid||1,spec_type:t.spec_type||''};
+  }
+  const ent=String(t.entity_id||t.entity||t.id||'');
+  const defSvc=/^(light|switch)\./.test(ent)?'toggle':'turn_on';
+  return{entity_id:ent,service:opOverride||defSvc};
+}
+
+async function commitPrograms(nextProgramsObj,flashColor){
+  if(savingKey)return;
+  savingKey=true;
+  const r=routeKind();
+  const prev=structuredClone(r==='mijia'?bundle.mijia:bundle.ha);
+  const dst=r==='mijia'?bundle.mijia:bundle.ha;
+  for(const g of GROUPS)dst[g]=nextProgramsObj[g];
+  renderActionGrid();
+  patchHomeRows();
+  setMsg('key-st','正在保存…');
+  try{
+    await api(r==='mijia'?'/api/mijia/programs':'/api/ha/programs',nextProgramsObj);
+    setMsg('key-st','已保存',false,true);
+    if(flashColor){
+      flashRemoteLed(flashColor);
+      triggerHardwareConfirmLed();
+    }
+  }catch(e){
+    for(const g of GROUPS)dst[g]=prev[g];
+    renderActionGrid();
+    patchHomeRows();
+    setMsg('key-st','保存失败：'+e.message,true);
+  }finally{savingKey=false;}
+}
+
+function pickAction(t){
+  const ki=sheetCtx.keyIdx,gi=sheetCtx.gestureIdx;
+  const src=currentProgramsSource();
+  const next={
+    programs:structuredClone(src.programs||[[],[],[]]),
+    double_programs:structuredClone(src.double_programs||[[],[],[]]),
+    long_programs:structuredClone(src.long_programs||[[],[],[]])
+  };
+  if(!t){
+    next[GROUPS[gi]][ki]=[];
+    commitPrograms(next,null);
+    return;
+  }
+  const existing=next[GROUPS[gi]][ki][0];
+  const same=existing&&targetIdKey(existing)===targetIdKey(t);
+  const keepOp=same?(existing.op||existing.service):null;
+  next[GROUPS[gi]][ki]=[buildActionEntry(t,keepOp)];
+  commitPrograms(next,actionVisual(t).color);
+}
+
+function saveDeviceOp(newOp){
+  const ki=sheetCtx.keyIdx,gi=sheetCtx.gestureIdx;
+  const src=currentProgramsSource();
+  const next={
+    programs:structuredClone(src.programs||[[],[],[]]),
+    double_programs:structuredClone(src.double_programs||[[],[],[]]),
+    long_programs:structuredClone(src.long_programs||[[],[],[]])
+  };
+  const first=next[GROUPS[gi]][ki][0];
+  if(!first)return;
+  if(routeKind()==='mijia')first.op=newOp;else first.service=newOp;
+  commitPrograms(next,actionVisual(first).color);
+}
+
+/* ==================== SETTINGS SHEET ==================== */
+function openSettings(sub,fromEl){
+  sheetCtx={kind:'settings',sub:sub||null,keyIdx:0,gestureIdx:0,opener:fromEl||sheetCtx.opener};
+  renderSettings();
+  openModal(fromEl);
+  if(sub==='wifi'&&!wifiList.length)startWifiScan(false);
+  if(sub==='ota')fetchOtaStatus();
+}
+
+function liRow(label,val,id,clickable){
+  return clickable
+    ?`<button type="button" class="li" id="${id}"><span>${esc(label)}</span><span class="li-val">${esc(val)} ›</span></button>`
+    :`<div class="li"><span>${esc(label)}</span><span class="li-val">${esc(val)}</span></div>`;
+}
+
+function renderSettings(){
+  const sub=sheetCtx.sub;
+  const st=bundle?.status||{};
+  const cfg=bundle?.config||{};
+  const r=routeKind();
+
+  if(!sub){
+    const wifiVal=st.wifi_connected?(cfg.wifi_ssid||'已连接'):'未连接';
+    const radioVal=cfg.ble_only?'蓝牙 BLE 极低功耗':cfg.ble_telemetry?'Wi-Fi + 蓝牙上报':'Wi-Fi 模式';
+    const mijiaVal=bundle?.mijia?.linked?(bundle.mijia.home_name||'已登录'):'未登录';
+    const otherVal=r==='ha'?'Home Assistant':r==='mqtt'?'自有 MQTT':'HA / MQTT / 局域网';
+    const pName=LED_PROFILES[bundle?.led?.profile??0]||'标准';
+    const ledSummary=`${pName} · 红${bundle?.led?.channel_a??8}% 绿${bundle?.led?.channel_b??85}%`;
+    const ver=cfg.version||otaInfo?.version||'—';
+    const ip=st.wifi_ip||location.hostname;
+
+    setSheet('设置',
+      `<div class="card">`+
+        liRow('Wi-Fi',wifiVal,'st-wifi',true)+
+        liRow('日常无线模式',radioVal,'st-radio',true)+
+        liRow('米家',mijiaVal,'st-mijia',true)+
+        liRow('其他平台与局域网',otherVal,'st-other',true)+
+      `</div>`+
+      `<div class="card">`+
+        liRow('设备名称',cfg.device_name||'Luma Air','st-name',true)+
+        `<div class="li"><span>外壳颜色</span><div class="sw">${Object.entries(SHELLS).map(([n,c])=>`<button type="button" style="--k:${c}" aria-label="${n}" aria-pressed="${n===shell}" data-sh="${n}"></button>`).join('')}</div></div>`+
+        liRow('灯光与电源',ledSummary,'st-led',true)+
+      `</div>`+
+      `<div class="card">`+
+        liRow('固件更新',ver,'st-ota',true)+
+        liRow('设备角色',cfg.gateway_mode?'蓝牙网关':'遥控器','st-role',true)+
+        liRow('设备地址',ip,'',false)+
+      `</div>`+
+      `<p class="status">休眠时短按任意键唤醒；无论 Wi-Fi 或蓝牙模式，长按中间键 3 秒都会打开 Wi-Fi（${esc(cfg.setup_ssid||'LumaAir-*')} 热点）。</p>`,
+      null);
+    $('st-wifi').onclick=()=>{sheetCtx.sub='wifi';renderSettings();if(!wifiList.length)startWifiScan(false);};
+    $('st-radio').onclick=()=>{sheetCtx.sub='radio';renderSettings();};
+    $('st-mijia').onclick=()=>{sheetCtx.sub='mijia';renderSettings();};
+    $('st-other').onclick=()=>{sheetCtx.sub='other';renderSettings();};
+    $('st-name').onclick=()=>{sheetCtx.sub='name';renderSettings();$('dev-name-in')?.focus();};
+    $('st-led').onclick=()=>{sheetCtx.sub='led';renderSettings();ensureLedPatterns();loadBatteryTrend();};
+    $('st-ota').onclick=()=>{sheetCtx.sub='ota';renderSettings();fetchOtaStatus();};
+    $('st-role').onclick=()=>{sheetCtx.sub='role';renderSettings();};
+    sheet.querySelectorAll('.sw button[data-sh]').forEach(b=>{b.onclick=()=>setShell(b.dataset.sh);});
+    return;
+  }
+
+  if(sub==='radio'){
+    const isBle=!!cfg.ble_only;
+    const isTelem=!!cfg.ble_telemetry;
+    const runModeText=st.ble_only?'蓝牙 BLE（BTHome）':(cfg.ble_telemetry||st.ble_started)?'Wi-Fi + 蓝牙上报':'Wi-Fi 模式';
+    const bleStatText=st.ble_started?(st.ble_ready?'运行中':'启动中'):'已关闭';
+    const h=`<div class="card">`+
+        liRow('当前运行模式',runModeText,'',false)+
+        liRow('蓝牙状态上报',bleStatText,'',false)+
+        (st.ble_address?liRow('蓝牙 MAC',st.ble_address,'',false):'')+
+        (st.ble_started?liRow('已发送广播',String(st.ble_broadcasts||0),'',false):'')+
+      `</div>`+
+      `<div class="card" style="padding:12px 14px">`+
+        `<div class="choice-row" id="rad-pick">`+
+          `<button type="button" data-ble="0" aria-pressed="${!isBle}" style="flex:1">Wi-Fi 模式</button>`+
+          `<button type="button" data-ble="1" aria-pressed="${isBle}" style="flex:1">蓝牙 BLE 极低功耗</button>`+
+        `</div>`+
+        `<p class="desc" style="margin:10px 0 0" id="rad-desc">${isBle?'蓝牙模式通过 BTHome 广播发给网关，平时关闭 Wi-Fi 极致省电。':'Wi-Fi 模式支持米家云直连、Home Assistant、MQTT 与局域网直控，可按需开启蓝牙状态上报。'}</p>`+
+      `</div>`+
+      `<div class="card" id="rad-telem-card"${isBle?' hidden':''}>`+
+        `<label class="li" style="cursor:pointer"><span>Wi-Fi 模式下开启蓝牙状态上报</span><input type="checkbox" id="rad-telem"${isTelem?' checked':''} style="width:22px;height:22px;accent-color:var(--tx)"></label>`+
+        `<div class="li" style="min-height:auto;padding-top:10px;padding-bottom:12px"><span style="font-size:13px;line-height:19px;color:var(--sub)">开启后通过低功耗蓝牙广播向网关持续上报电量、在线状态与信号强度，并支持网关远程唤醒 Wi-Fi。蓝牙本身功耗较低，但待机轻睡眠比例会略微下降（约 95% → 88%）且常驻约 35 KB 内存；使用 HA / 局域网直控可放心开启，若需米家云端 HTTPS 或在线固件更新建议先关闭。</span></div>`+
+      `</div>`+
+      `<div class="notice">无论切到哪种模式，<b>单独长按中间键 3 秒</b>都会立即打开 Wi-Fi 与管理热点，随时可回到本页面切换回来。</div>`+
+      `<button type="button" class="primary" id="rad-save">保存设置并重启</button>`+
+      `<p class="status" id="rad-st" role="status"></p>`;
+    setSheet('日常无线模式',h,()=>{sheetCtx.sub=null;renderSettings();});
+    let chosenBle=isBle;
+    let chosenTelem=isTelem;
+    const telemEl=$('rad-telem');
+    if(telemEl)telemEl.onchange=()=>{chosenTelem=telemEl.checked;};
+    sheet.querySelectorAll('#rad-pick button').forEach(b=>{
+      b.onclick=()=>{
+        chosenBle=b.dataset.ble==='1';
+        sheet.querySelectorAll('#rad-pick button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+        $('rad-desc').textContent=chosenBle
+          ?'蓝牙模式通过 BTHome 广播发给网关，平时关闭 Wi-Fi 极致省电。'
+          :'Wi-Fi 模式支持米家云直连、Home Assistant、MQTT 与局域网直控，可按需开启蓝牙状态上报。';
+        const tc=$('rad-telem-card');if(tc)tc.hidden=chosenBle;
+      };
+    });
+    $('rad-save').onclick=async()=>{
+      const btn=$('rad-save');btn.disabled=true;
+      setMsg('rad-st','正在保存并重启设备…');
+      try{
+        await api('/api/config/radio',{ble_only:chosenBle,ble_telemetry:chosenTelem});
+        bundle.config.ble_only=chosenBle;
+        bundle.config.ble_telemetry=chosenTelem;
+        setMsg('rad-st',chosenBle
+          ?'已切换为蓝牙 BLE 模式，设备正在重启（后续长按中键 3 秒可随时重开 Wi-Fi）。'
+          :(chosenTelem?'已开启 Wi-Fi + 蓝牙状态上报，设备正在重启…':'已切换为纯 Wi-Fi 模式，设备正在重启…'),false,true);
+        if(!chosenBle)setTimeout(()=>location.reload(),6500);
+      }catch(e){setMsg('rad-st',e.message,true);btn.disabled=false;}
+    };
+    return;
+  }
+
+  if(sub==='role'){
+    const h=`<div class="card">`+
+        liRow('当前设备角色','Luma Air 遥控器','',false)+
+        liRow('已保存 Wi-Fi',cfg.wifi_ssid||'未配置','',false)+
+        liRow('已保存 MQTT',cfg.mqtt_host?`${cfg.mqtt_host}:${cfg.mqtt_port||1883}`:'未配置（可在网关页补填）','',false)+
+      `</div>`+
+      `<div class="notice">切换为 <b>Luma 蓝牙网关模式</b> 后，设备将重启为低功耗蓝牙网关：持续扫描转发周边 Luma Air 蓝牙按键、米家温湿度传感器（MiBeacon）与离线局域网动作；本机三颗实体键也可配置为网关本地动作。</div>`+
+      `<p class="desc" style="margin:10px 0">• 切换为网关后不会删除你已登录的米家 / Home Assistant 配置，随时可在网关页点击「切回遥控器」无缝恢复。<br>• 蓝牙网关需持续开启 Wi-Fi 与 BLE 扫描，建议插 USB 长期供电（意外拔线时仍保留低压保护深睡）。<br>• 无论何种角色，长按中键 3 秒可开管理热点，长按 1+3 键 8 秒可恢复出厂回到遥控器模式。</p>`+
+      `<button type="button" class="primary" id="role-to-gw">切换为蓝牙网关模式并重启</button>`+
+      `<p class="status" id="role-st" role="status"></p>`;
+    setSheet('设备角色',h,()=>{sheetCtx.sub=null;renderSettings();});
+    $('role-to-gw').onclick=async()=>{
+      const btn=$('role-to-gw');btn.disabled=true;
+      setMsg('role-st','正在保存角色并重启进入蓝牙网关模式…');
+      try{
+        await api('/api/config/role',{gateway_mode:true});
+        setMsg('role-st','已切换为蓝牙网关模式，设备重启中，约 7 秒后自动打开网关控制台…',false,true);
+        setTimeout(()=>location.reload(),7000);
+      }catch(e){setMsg('role-st',e.message,true);btn.disabled=false;}
+    };
+    return;
+  }
+
+  if(sub==='wifi'){
+    const ssid=cfg.wifi_ssid||'未设置';
+    let h=`<div class="card">${liRow('当前网络',ssid,'',false)}${liRow('信号强度',st.wifi_rssi?`${st.wifi_rssi} dBm`:'—','',false)}</div>`+
+      `<p class="desc">更换 Wi-Fi 后设备会重新连接路由器，新地址以路由器分配为准。</p>`;
+    if(!wifiHidden){
+      h+=`<div class="nets" role="radiogroup" aria-label="附近的 Wi-Fi">`+
+        (wifiList.length
+          ?wifiList.map(n=>`<button type="button" role="radio" aria-checked="${wifiSelected===n.ssid}" data-ssid="${esc(n.ssid)}">${svg(I.wifi)}<span class="net-name">${esc(n.ssid)}</span><span class="net-meta">${n.open?'无密码':''} ${n.rssi?n.rssi+' dBm':''}</span></button>`).join('')
+          :`<p class="status">${wifiScanning?'正在扫描 2.4G 网络…':'点击重新扫描附近的网络'}</p>`)+
+      `</div>`;
+      h+=`<div class="btn-pair"><button type="button" class="second" id="btn-rescan"${wifiScanning?' disabled':''}>${wifiScanning?'扫描中…':'重新扫描'}</button><button type="button" class="second" id="btn-hidden">隐藏网络</button></div>`;
+    }else{
+      h+=`<input class="field" id="wifi-ssid-in" placeholder="网络名称 (SSID)" value="${esc(wifiSelected)}" autocomplete="off">`;
+      h+=`<button type="button" class="second" id="btn-show-list">返回列表</button>`;
+    }
+    h+=`<div class="field-row"><input class="field" id="wifi-pass-in" type="password" placeholder="Wi-Fi 密码" autocomplete="current-password"><button type="button" class="chip-btn" id="btn-toggle-pw" aria-pressed="false">显示</button></div>`;
+    h+=`<label class="check-row"><input type="checkbox" id="wifi-open-in"><span>开放网络（无密码）</span></label>`;
+    h+=`<p class="status" id="wifi-st" role="status"></p>`;
+    h+=`<button type="button" class="primary" id="btn-join"${wifiTesting?' disabled':''}>${wifiTesting?'正在连接…':'保存并连接'}</button>`;
+    setSheet('Wi-Fi',h,()=>{sheetCtx.sub=null;renderSettings();});
+    sheet.querySelectorAll('.nets button[data-ssid]').forEach(b=>{b.onclick=()=>{wifiSelected=b.dataset.ssid;renderSettings();};});
+    const rs=$('btn-rescan');if(rs)rs.onclick=()=>startWifiScan(true);
+    const hd=$('btn-hidden');if(hd)hd.onclick=()=>{wifiHidden=true;renderSettings();};
+    const sl=$('btn-show-list');if(sl)sl.onclick=()=>{wifiHidden=false;renderSettings();};
+    const tp=$('btn-toggle-pw');
+    if(tp)tp.onclick=()=>{const i=$('wifi-pass-in');const s=i.type==='password';i.type=s?'text':'password';tp.textContent=s?'隐藏':'显示';tp.setAttribute('aria-pressed',String(s));};
+    $('btn-join').onclick=()=>submitWifiForm();
+    return;
+  }
+
+  if(sub==='mijia'){
+    const mj=bundle?.mijia||{};
+    const linked=!!mj.linked;
+    const onAp=location.hostname==='192.168.4.1';
+    let h='';
+    if(linked){
+      h+=`<div class="card">${liRow('账号状态','已登录','',false)}${liRow('当前家庭',mj.home_name||'我的家庭','',false)}${liRow('小米 ID',mj.user_id||'—','',false)}</div>`;
+      if(routeKind()!=='mijia'){
+        h+=`<button type="button" class="primary" id="mj-use">切换为米家直连控制</button>`;
+      }
+      h+=`<button type="button" class="${routeKind()==='mijia'?'primary':'second'}" id="mj-web"${onAp||mijiaStarting?' disabled':''}>${mijiaStarting&&mijiaMode==='web'?'正在准备授权…':'重新授权 / 更换账号'}</button>`;
+      h+=`<button type="button" class="second" id="mj-qr"${onAp||mijiaStarting?' disabled':''}>${mijiaStarting&&mijiaMode==='qr'?'正在生成二维码…':'改用米家 App 扫码'}</button>`;
+      h+=renderMijiaInlineBoxHtml();
+      h+=`<button type="button" class="danger-btn" id="mj-logout">退出当前米家账号</button>`;
+    }else{
+      h+=`<p class="desc">通过小米官方授权接入米家账号，三颗实体键即可控制手动场景与灯具。</p>`;
+      if(onAp)h+=`<div class="notice warn">请先切回家庭 Wi-Fi，再用局域网地址完成米家登录。</div>`;
+      h+=`<button type="button" class="primary" id="mj-web"${onAp||mijiaStarting?' disabled':''}>${mijiaStarting&&mijiaMode==='web'?'正在准备授权…':'用小米账号登录'}</button>`;
+      h+=`<button type="button" class="second" id="mj-qr"${onAp||mijiaStarting?' disabled':''}>${mijiaStarting&&mijiaMode==='qr'?'正在生成二维码…':'用米家 App 扫码'}</button>`;
+      h+=renderMijiaInlineBoxHtml();
+    }
+    h+=`<p class="status${mijiaHintErr?' err':''}" id="mijia-st" role="status">${esc(mijiaHintText)}</p>`;
+    setSheet('米家',h,()=>{stopMijiaPoll();sheetCtx.sub=null;renderSettings();});
+    const useBtn=$('mj-use');
+    if(useBtn)useBtn.onclick=async()=>{
+      useBtn.disabled=true;
+      try{await api('/api/ha/route',{route:3});bundle.ha.route=3;renderHome();renderSettings();}
+      catch(e){setMsg('mijia-st',e.message,true);useBtn.disabled=false;}
+    };
+    $('mj-web').onclick=()=>startMijiaAuth('web');
+    $('mj-qr').onclick=()=>startMijiaAuth('qr');
+    const lo=$('mj-logout');
+    if(lo)lo.onclick=async()=>{
+      lo.disabled=true;stopMijiaPoll();
+      try{
+        await api('/api/mijia/logout',{});
+        bundle.mijia=await api('/api/mijia');
+        targets=[];mijiaQrData=null;mijiaHintText='已退出米家账号。';mijiaHintErr=false;
+        renderHome();renderSettings();
+      }catch(e){setMsg('mijia-st',e.message,true);lo.disabled=false;}
+    };
+    bindMijiaBoxButtons();
+    return;
+  }
+
+  if(sub==='other'){
+    const haVal=bundle?.ha?.linked?(r==='ha'?'当前使用':'已接入'):'未连接';
+    const mqVal=cfg.mqtt_host?(r==='mqtt'?'当前使用':'已配置'):'未配置';
+    const locCount=Array.isArray(localSlots)?localSlots.filter(x=>x&&x.enabled).length:0;
+    const offReady=!!offlineInfo?.ready;
+    setSheet('其他平台与局域网',
+      `<div class="card">`+
+        liRow('Home Assistant',haVal,'oth-ha',true)+
+        liRow('自有 MQTT',mqVal,'oth-mqtt',true)+
+        liRow('局域网直控 (miIO/MIoT)',locCount?`已启用 ${locCount} 键`:'按需配置','oth-local',true)+
+        liRow('离线自动局域网方案',offReady?'已生效':'未配置','oth-offline',true)+
+      `</div>`+
+      `<p class="status">局域网直控与离线方案仅在配置后才启动工作线程，未启用时零内存占用。</p>`,
+      ()=>{sheetCtx.sub=null;renderSettings();});
+    $('oth-ha').onclick=()=>{sheetCtx.sub='ha';renderSettings();};
+    $('oth-mqtt').onclick=()=>{sheetCtx.sub='mqtt';renderSettings();};
+    $('oth-local').onclick=()=>{sheetCtx.sub='local';renderSettings();loadLocalSlots();};
+    $('oth-offline').onclick=()=>{sheetCtx.sub='offline';renderSettings();loadOfflineInfo();};
+    return;
+  }
+
+  if(sub==='local'){
+    const slots=Array.isArray(localSlots)&&localSlots.length===3?localSlots:[
+      {key:1,enabled:false,name:'',ip:'',did:0,siid:2,piid:1,action:0,token:'',result:'never'},
+      {key:2,enabled:false,name:'',ip:'',did:0,siid:2,piid:1,action:0,token:'',result:'never'},
+      {key:3,enabled:false,name:'',ip:'',did:0,siid:2,piid:1,action:0,token:'',result:'never'}
+    ];
+    const s=slots[localKeyIdx]||slots[0];
+    const scanHtml=localScanList.length
+      ?`<div class="nets" style="max-height:140px">${localScanList.map(d=>`<button type="button" data-loc-ip="${esc(d.ip)}" data-loc-did="${esc(d.did)}" data-loc-nm="${esc(d.name||'')}"><span class="net-name">${esc(d.name||('DID '+d.did))}</span><span class="net-meta">${esc(d.ip)}</span></button>`).join('')}</div>`
+      :`<p class="desc" style="margin:6px 0 0">${localScanning?'正在广播扫描局域网 miIO 设备（约 3 秒）…':'点击上方按钮扫描同局域网内的小米 / 米家设备（UDP 54321）。'}</p>`;
+    const h=`<p class="desc">通过局域网 UDP 54321 直接控制支持 miIO/MIoT 的灯具或开关，断外网也可用，短按优先于云端。</p>`+
+      `<div class="card" style="padding:12px 14px">`+
+        `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong style="font-size:15px">局域网发现</strong><button type="button" class="chip-btn" id="loc-scan"${localScanning?' disabled':''}>${localScanning?'扫描中…':'扫描设备'}</button></div>`+
+        scanHtml+
+      `</div>`+
+      `<div class="seg" role="tablist" aria-label="选择按键" style="margin-top:10px">`+
+        `<i class="glass" style="transform:translateX(${localKeyIdx*100}%)"></i>`+
+        [0,1,2].map(k=>`<button type="button" role="tab" aria-selected="${k===localKeyIdx}" data-lk="${k}">按键 ${k+1}${slots[k]?.enabled?' · 开':''}</button>`).join('')+
+      `</div>`+
+      `<div class="card" style="padding:12px 14px;margin-top:10px">`+
+        `<label class="check-row" style="margin-top:0"><input type="checkbox" id="loc-en"${s.enabled?' checked':''}><span>为此按键启用局域网直控（上次：${esc(s.result||'never')}）</span></label>`+
+        `<input class="field" id="loc-name" placeholder="设备名称（如 客厅吸顶灯）" value="${esc(s.name||'')}">`+
+        `<div class="field-row"><input class="field" id="loc-ip" placeholder="局域网 IP" value="${esc(s.ip||'')}"><input class="field" id="loc-did" type="number" placeholder="DID" value="${s.did||''}"></div>`+
+        `<input class="field" id="loc-tok" placeholder="${s.token_saved?'已保存 32 位 Token（留空沿用）':'32 位十六进制 Token'}" value="${esc(s.token||'')}">`+
+        `<div class="field-row"><input class="field" id="loc-siid" type="number" min="1" max="255" placeholder="SIID" value="${s.siid||2}"><input class="field" id="loc-piid" type="number" min="1" max="255" placeholder="PIID" value="${s.piid||1}"><select class="field" id="loc-act"><option value="0"${Number(s.action||0)===0?' selected':''}>切换</option><option value="1"${Number(s.action||0)===1?' selected':''}>打开</option><option value="2"${Number(s.action||0)===2?' selected':''}>关闭</option></select></div>`+
+      `</div>`+
+      `<p class="status" id="loc-st" role="status"></p>`+
+      `<button type="button" class="primary" id="loc-save">探测并保存按键 ${localKeyIdx+1}</button>`;
+    setSheet('局域网直控',h,()=>{sheetCtx.sub='other';renderSettings();});
+    sheet.querySelectorAll('.seg button[data-lk]').forEach(b=>{
+      b.onclick=()=>{localKeyIdx=Number(b.dataset.lk);renderSettings();};
+    });
+    sheet.querySelectorAll('button[data-loc-ip]').forEach(b=>{
+      b.onclick=()=>{
+        $('loc-ip').value=b.dataset.locIp||'';
+        $('loc-did').value=b.dataset.locDid||'';
+        if(b.dataset.locNm&&!$('loc-name').value)$('loc-name').value=b.dataset.locNm;
+        $('loc-en').checked=true;
+        setMsg('loc-st',`已填入 ${b.dataset.locIp}（DID ${b.dataset.locDid}），请补充 32 位 Token 后保存。`);
+      };
+    });
+    $('loc-scan').onclick=()=>scanLocalDevices();
+    $('loc-save').onclick=async()=>{
+      const btn=$('loc-save');btn.disabled=true;
+      const enabled=$('loc-en').checked;
+      const payload=enabled?{
+        key:localKeyIdx+1,enabled:true,
+        name:$('loc-name').value.trim()||`设备 ${localKeyIdx+1}`,
+        ip:$('loc-ip').value.trim(),
+        did:Number($('loc-did').value)||0,
+        token:$('loc-tok').value.trim(),
+        siid:Number($('loc-siid').value)||2,
+        piid:Number($('loc-piid').value)||1,
+        action:Number($('loc-act').value)||0
+      }:{key:localKeyIdx+1,enabled:false};
+      setMsg('loc-st',enabled?'正在发送局域网 Probe 探测并保存…':'正在关闭此按键局域网直控…');
+      try{
+        localSlots=await api('/api/local',payload);
+        setMsg('loc-st',enabled?'探测通过并已保存！':'已关闭此按键的局域网直控。',false,true);
+        renderSettings();
+      }catch(e){setMsg('loc-st','保存失败：'+e.message,true);btn.disabled=false;}
+    };
+    return;
+  }
+
+  if(sub==='offline'){
+    const oi=offlineInfo||{};
+    const h=`<div class="card">`+
+        liRow('离线方案状态',oi.ready?'已生效':'未配置','',false)+
+        (typeof oi.devices==='number'?liRow('局域网设备数',String(oi.devices),'',false):'')+
+        (typeof oi.entities==='number'?liRow('映射实体数',String(oi.entities),'',false):'')+
+      `</div>`+
+      `<p class="desc">粘贴由 Luma 工具生成的离线自动局域网 JSON 清单（最大 8 KB），命中实体时将绕过云端/HA 直接在局域网执行。</p>`+
+      `<textarea class="code-area" id="off-json" placeholder='{"version":1,"devices":[...],"entities":[...]}'></textarea>`+
+      `<p class="status" id="off-st" role="status"></p>`+
+      `<button type="button" class="primary" id="off-save">保存离线清单</button>`+
+      `<button type="button" class="danger-btn" id="off-clear">清空并停用离线方案</button>`;
+    setSheet('离线自动局域网',h,()=>{sheetCtx.sub='other';renderSettings();});
+    $('off-save').onclick=async()=>{
+      const raw=($('off-json').value||'').trim();
+      if(!raw){setMsg('off-st','请先粘贴离线清单 JSON。',true);return;}
+      let parsed;
+      try{parsed=JSON.parse(raw);}catch(_){setMsg('off-st','JSON 格式无效，请检查括号与引号。',true);return;}
+      const btn=$('off-save');btn.disabled=true;setMsg('off-st','正在校验并保存…');
+      try{
+        offlineInfo=await api('/api/offline',parsed);
+        setMsg('off-st','离线自动局域网清单已保存。',false,true);
+        renderSettings();
+      }catch(e){setMsg('off-st','保存失败：'+e.message,true);btn.disabled=false;}
+    };
+    $('off-clear').onclick=async()=>{
+      const btn=$('off-clear');btn.disabled=true;setMsg('off-st','正在清空…');
+      try{
+        offlineInfo=await api('/api/offline',{version:1,devices:[],entities:[]});
+        setMsg('off-st','已清空离线方案。',false,true);
+        renderSettings();
+      }catch(e){setMsg('off-st',e.message,true);btn.disabled=false;}
+    };
+    return;
+  }
+
+  if(sub==='ha'){
+    const ha=bundle?.ha||{};
+    let h='';
+    if(ha.linked){
+      h+=`<div class="card">${liRow('接入状态','已接入','',false)}${liRow('地址',ha.url||'—','',false)}</div>`;
+      if(routeKind()!=='ha'){
+        h+=`<button type="button" class="primary" id="ha-use">切换为 Home Assistant 控制</button>`;
+      }
+    }
+    h+=`<p class="desc" style="margin-top:10px">输入 Home Assistant 局域网首页地址（如 http://homeassistant.local:8123），跳转完成授权。</p>`;
+    h+=`<input class="field" id="ha-url-in" type="url" placeholder="http://homeassistant.local:8123" value="${esc(ha.url||'')}">`;
+    h+=`<p class="status" id="ha-st" role="status"></p>`;
+    h+=`<button type="button" class="primary" id="ha-go">${ha.linked?'重新授权连接':'前往 Home Assistant 授权'}</button>`;
+    setSheet('Home Assistant',h,()=>{sheetCtx.sub='other';renderSettings();});
+    const useHa=$('ha-use');
+    if(useHa)useHa.onclick=async()=>{
+      useHa.disabled=true;
+      try{
+        await api('/api/ha/route',{route:0});bundle.ha.route=0;
+        if(!setup?.complete){await api('/api/setup/finish',{}).catch(()=>{});if(setup)setup.complete=true;sheet.close();}
+        renderHome();if(sheet.open)renderSettings();
+      }catch(e){setMsg('ha-st',e.message,true);useHa.disabled=false;}
+    };
+    $('ha-go').onclick=()=>{
+      try{
+        const raw=$('ha-url-in').value.trim();
+        const url=new URL(raw),host=url.hostname;
+        const local=host.endsWith('.local')||host==='localhost'||/^10\./.test(host)||/^192\.168\./.test(host)||/^172\.(1[6-9]|2\d|3[01])\./.test(host);
+        if(!['http:','https:'].includes(url.protocol)||(url.protocol==='http:'&&!local)||url.username||url.password||url.search||url.hash||url.pathname!=='/'){
+          throw Error('请输入局域网 HTTP 首页地址或 HTTPS 首页地址。');
+        }
+        if(location.hostname==='192.168.4.1')throw Error('请先切回家庭 Wi-Fi 再授权 Home Assistant。');
+        const state=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+        sessionStorage.setItem('luma-ha-auth',JSON.stringify({url:url.origin,state,created:Date.now()}));
+        location.assign(url.origin+'/auth/authorize?'+new URLSearchParams({response_type:'code',client_id:location.origin,redirect_uri:location.origin+'/',state}));
+      }catch(e){setMsg('ha-st',e.message,true);}
+    };
+    return;
+  }
+
+  if(sub==='mqtt'){
+    setSheet('自有 MQTT',
+      `<p class="desc">将按键事件直接发送到你的 MQTT Broker。</p>`+
+      `<input class="field" id="mq-host" placeholder="服务器地址（如 192.168.3.10）" value="${esc(cfg.mqtt_host||'')}">`+
+      `<div class="field-row"><input class="field" id="mq-port" type="number" min="1" max="65535" placeholder="端口" value="${esc(cfg.mqtt_port||1883)}"><select class="field" id="mq-tls" style="flex:0 0 118px"><option value="false"${!cfg.mqtt_tls?' selected':''}>普通 TCP</option><option value="true"${cfg.mqtt_tls?' selected':''}>TLS 加密</option></select></div>`+
+      `<input class="field" id="mq-user" placeholder="用户名（可选）" value="${esc(cfg.mqtt_username||'')}">`+
+      `<input class="field" id="mq-pass" type="password" placeholder="${cfg.mqtt_password_saved?'已保存密码（留空沿用）':'密码（可选）'}">`+
+      `<p class="status" id="mq-st" role="status"></p>`+
+      `<button type="button" class="primary" id="mq-save">保存并启用 MQTT</button>`,
+      ()=>{sheetCtx.sub='other';renderSettings();});
+    $('mq-save').onclick=async()=>{
+      const b=$('mq-save');b.disabled=true;
+      try{
+        await api('/api/config/mqtt',{host:$('mq-host').value.trim(),port:Number($('mq-port').value)||1883,tls:$('mq-tls').value==='true',username:$('mq-user').value,password:$('mq-pass').value});
+        await api('/api/ha/route',{route:2});
+        bundle.ha.route=2;bundle.config.mqtt_host=$('mq-host').value.trim();
+        if(!setup?.complete){await api('/api/setup/finish',{}).catch(()=>{});if(setup)setup.complete=true;sheet.close();}
+        renderHome();setMsg('mq-st','MQTT 已保存并启用。',false,true);
+      }catch(e){setMsg('mq-st',e.message,true);}
+      finally{b.disabled=false;}
+    };
+    return;
+  }
+
+  if(sub==='name'){
+    setSheet('设备名称',
+      `<input class="field" id="dev-name-in" maxlength="32" placeholder="Luma Air" value="${esc(cfg.device_name||'Luma Air')}">`+
+      `<p class="status" id="name-st" role="status"></p>`+
+      `<button type="button" class="primary" id="name-save">保存名称</button>`,
+      ()=>{sheetCtx.sub=null;renderSettings();});
+    $('name-save').onclick=async()=>{
+      const b=$('name-save'),v=$('dev-name-in').value.trim();
+      if(!v){setMsg('name-st','名称不能为空。',true);return;}
+      b.disabled=true;
+      try{
+        await api('/api/config/names',{device_name:v});
+        bundle.config.device_name=v;renderHome();
+        setMsg('name-st','设备名称已保存。',false,true);
+      }catch(e){setMsg('name-st',e.message,true);}
+      finally{b.disabled=false;}
+    };
+    return;
+  }
+
+  if(sub==='led'){
+    const lc=bundle?.led||{profile:0,channel_a:8,channel_b:85,idle_mode:26,idle_brightness:100,idle_timeout_s:30,batt_display_gesture:0};
+    const idleS=cfg.wifi_idle_s??0;
+    const chgOn=cfg.charge_enabled!==false;
+    const decPats=ledPatterns.filter(p=>p.decorative);
+    const allPats=ledPatterns;
+    const curPreviewPat=allPats.find(p=>p.id===ledPreviewMode)||allPats.find(p=>p.id===lc.idle_mode)||allPats[1]||null;
+    const optHtml=(list,val,defLabel)=>
+      (defLabel?`<option value="255"${Number(val)===255?' selected':''}>${esc(defLabel)}</option>`:'')+
+      list.map(p=>`<option value="${p.id}"${Number(val)===p.id?' selected':''}>${esc(p.name)}</option>`).join('');
+
+    const customListHtml=ledCustoms.filter(c=>c&&Array.isArray(c.frames)&&c.frames.length).map(c=>
+      `<div class="fx-row"><div class="fx-info"><strong>${esc(c.name)}</strong><span>槽位 #${c.slot+1} · 自定义灯效</span></div>`+
+      `<div class="fx-acts"><button type="button" data-fx-play="${31+c.slot}">预览</button><button type="button" data-fx-del="${c.slot}">删除</button></div></div>`
+    ).join('')||`<p class="status" style="margin:6px 0">还没有自定义灯效，可在下方快速新建。</p>`;
+
+    const h=
+      /* Dual-die live preview stage */
+      `<div class="led-stage">`+
+        `<div class="led-win" aria-label="双色灯窗预览"><i id="lw-r"></i><i id="lw-g"></i></div>`+
+        `<div class="led-meta"><strong id="lw-name">${esc(curPreviewPat?curPreviewPat.name:(ledPatternsLoaded?'双色常亮':'正在读取灯效…'))}</strong><span id="lw-val">红 0% · 黄绿 0%</span></div>`+
+        `<button type="button" class="chip-btn" id="lw-play" aria-pressed="${ledPreviewPlaying}">${ledPreviewPlaying?'停止':'实板预览'}</button>`+
+      `</div>`+
+
+      /* Strategy (Profile) + Dual-channel Hardware Limits */
+      `<div class="card" style="padding:14px 16px">`+
+        `<div class="seg" role="tablist" aria-label="灯光显示策略">`+
+          `<i class="glass" id="led-prof-thumb" style="transform:translateX(${(lc.profile??0)*100}%)"></i>`+
+          LED_PROFILES.map((n,i)=>`<button type="button" role="tab" aria-selected="${(lc.profile??0)===i}" data-prof="${i}">${n}</button>`).join('')+
+        `</div>`+
+        `<p class="status" style="margin:8px 0 4px">${['标准：完整待机、充电与按键反馈','夜间：亮度降至 20%，关闭常驻待机灯','极简：仅保留按键轻点与异常红闪'][lc.profile??0]||''}</p>`+
+        `<div class="range-wrap" style="padding:8px 0 4px">`+
+          `<div class="range-head"><span>红灯亮度上限（A）</span><strong id="led-ca-val">${lc.channel_a??8}%</strong></div>`+
+          `<input type="range" id="led-ca" min="0" max="100" step="1" value="${lc.channel_a??8}" aria-label="红灯亮度上限">`+
+        `</div>`+
+        `<div class="range-wrap" style="padding:4px 0 8px">`+
+          `<div class="range-head"><span>黄绿灯亮度上限（B）</span><strong id="led-cb-val">${lc.channel_b??85}%</strong></div>`+
+          `<input type="range" id="led-cb" min="0" max="100" step="1" value="${lc.channel_b??85}" aria-label="黄绿灯亮度上限">`+
+        `</div>`+
+        `<div class="btn-pair">`+
+          `<button type="button" class="second" id="led-prev-both">双色同亮预览</button>`+
+          `<button type="button" class="second" id="led-prev-breathe">双色呼吸预览</button>`+
+        `</div>`+
+      `</div>`+
+
+      /* Standby (Idle) effect, brightness & timeout */
+      `<div class="card">`+
+        `<div class="li"><span>待机灯效</span><select id="led-idle-mode" style="text-align:right;font-size:15px;color:var(--sub);min-height:44px;max-width:58%">`+
+          (decPats.length?optHtml(decPats,lc.idle_mode,null):`<option value="${lc.idle_mode}">加载中…</option>`)+
+        `</select></div>`+
+        `<div class="range-wrap" style="border-top:1px solid var(--line);padding:10px 0 6px">`+
+          `<div class="range-head"><span>待机亮度</span><strong id="led-ib-val">${lc.idle_brightness??100}%</strong></div>`+
+          `<input type="range" id="led-ib" min="0" max="100" step="1" value="${lc.idle_brightness??100}" aria-label="待机亮度">`+
+        `</div>`+
+        `<div class="li"><span>闲置后熄灭</span><select id="led-idle-to" style="text-align:right;font-size:15px;color:var(--sub);min-height:44px">`+
+          [[0,'持续播放'],[30,'30 秒'],[60,'1 分钟'],[300,'5 分钟'],[900,'15 分钟'],[3600,'1 小时']].map(([v,t])=>`<option value="${v}"${Number(lc.idle_timeout_s??30)===v?' selected':''}>${t}</option>`).join('')+
+        `</select></div>`+
+      `</div>`+
+
+      /* Power & Charging + Advanced Fine-Tuning */
+      `<div class="card">`+
+        `<div class="li"><span>Wi-Fi 空闲休眠</span><select id="pwr-idle" style="text-align:right;font-size:15px;color:var(--sub);min-height:44px">`+
+          [[0,'始终在线'],[30,'30 秒'],[60,'1 分钟'],[300,'5 分钟'],[900,'15 分钟']].map(([v,t])=>`<option value="${v}"${Number(idleS)===v?' selected':''}>${t}</option>`).join('')+
+        `</select></div>`+
+        `<label class="li" style="cursor:pointer"><span>允许为电池充电</span><input type="checkbox" id="pwr-chg"${chgOn?' checked':''} style="width:22px;height:22px;accent-color:var(--tx)"></label>`+
+        `<div class="li" style="min-height:auto;padding-top:10px;padding-bottom:12px"><span style="font-size:13px;line-height:19px;color:var(--sub)">接入 USB 供电期间保持在线；电池供电下打开本页操作自动保活（单次最多 10 分钟），锁屏、切走或停手 60 秒后按设定关闭 Wi-Fi，休眠后短按任意键或长按中键 3 秒唤醒。</span></div>`+
+      `</div>`+
+
+      `<details class="fold"><summary>电源高级选项</summary>`+
+        `<div class="card" style="margin-top:8px">`+
+          `<div class="li"><span>Wi-Fi 省电档位</span><select id="pwr-ps" style="text-align:right;font-size:15px;color:var(--sub);min-height:44px">`+
+            [[0,'高速（关闭省电）'],[1,'平衡（默认）'],[2,'最省电（高延迟）']].map(([v,t])=>`<option value="${v}"${Number(cfg.wifi_ps??1)===v?' selected':''}>${t}</option>`).join('')+
+          `</select></div>`+
+          `<label class="li" style="cursor:pointer"><span>打开页面时临时提速</span><input type="checkbox" id="pwr-fast"${(cfg.web_fast??true)?' checked':''} style="width:22px;height:22px;accent-color:var(--tx)"></label>`+
+          `<label class="li" style="cursor:pointer"><span>空闲时自动轻睡眠</span><input type="checkbox" id="pwr-ls"${(cfg.light_sleep??true)?' checked':''} style="width:22px;height:22px;accent-color:var(--tx)"></label>`+
+          `<div class="li"><span>活动期宽限（秒）</span><input id="pwr-act" type="number" min="5" max="600" value="${Number(cfg.power_active_s??30)}" style="width:84px;text-align:right;font-size:15px;color:var(--tx);background:var(--fill);border-radius:12px;padding:6px 10px"></div>`+
+        `</div>`+
+      `</details>`+
+
+      /* 24-Hour Battery Curve & Health */
+      `<div class="batt-card" id="batt-card">`+
+        `<div class="batt-head"><strong>最近 24 小时电量</strong><span id="batt-sum">读取中…</span></div>`+
+        `<div class="batt-stats">`+
+          `<div class="batt-stat"><span>实时电压 / 状态</span><strong>${st.battery_mv_smooth?(st.battery_mv_smooth/1000).toFixed(2)+' V':'—'} · ${esc(st.charge_state==='charging'?'充电中':st.charge_state==='full'?'已充满':st.charge_state==='discharging'?'放电中':'—')}</strong></div>`+
+          `<div class="batt-stat"><span>累计循环 / 容量</span><strong>${typeof st.battery_cycles_x10==='number'?(st.battery_cycles_x10/10).toFixed(1)+' 次':'—'} · ${st.battery_capacity_mah||900} mAh</strong></div>`+
+        `</div>`+
+        `<svg id="batt-svg" class="trend-svg" viewBox="0 0 640 160" preserveAspectRatio="none" role="img" aria-label="最近 24 小时电量曲线"></svg>`+
+        `<div class="trend-axis"><span>24h 前</span><span>18h</span><span>12h</span><span>6h</span><span>现在</span></div>`+
+        `<p class="desc" id="batt-note" style="margin:8px 0 0;font-size:12px;line-height:18px">每 15 分钟记录一点，重启保留；浅绿背景为充电时段，空白段为缺测${st.battery_full_mv>0?`；本机满电锚点 ${(st.battery_full_mv/1000).toFixed(2)} V`:''}。</p>`+
+        `<a class="second" href="/api/diagnostics.csv" download="luma-air-diagnostics.csv" style="min-height:42px;font-size:14px;margin-top:8px">下载 48 小时电源诊断 CSV</a>`+
+      `</div>`+
+
+      `<p class="status" id="led-st" role="status">拖动红/黄绿上限时，双灯会按当前配比同步亮起预览。</p>`+
+
+      /* Fold 1: Event, Battery & Power-Phase Bindings (from personal edition) */
+      `<details class="fold"><summary>事件与电量灯效绑定</summary>`+
+        `<p class="desc" style="margin-top:8px">自定义按键、命令反馈、电量档位与电源时期的灯语（修改即自动保存）。</p>`+
+        `<div class="led-bind-grid">`+
+          LED_EVENT_HOOKS.map(([k,lb])=>`<label class="led-bind-field"><span>${lb}</span><select data-led-hook="${k}">${optHtml(allPats,lc[k]??255,'默认灯语')}</select></label>`).join('')+
+        `</div>`+
+        `<div class="led-bind-field" style="margin-top:10px"><span>电量查询手势</span><select id="led-batt-gest">`+
+          [[0,'不查询（默认）'],[1,'按键 1 · 双击'],[2,'按键 1 · 长按'],[3,'按键 2 · 双击'],[4,'按键 2 · 长按'],[5,'按键 3 · 双击'],[6,'按键 3 · 长按']].map(([v,t])=>`<option value="${v}"${Number(lc.batt_display_gesture??0)===v?' selected':''}>${t}</option>`).join('')+
+        `</select></div>`+
+        `<div class="led-bind-grid">`+
+          LED_BATT_HOOKS.map(([k,lb])=>`<label class="led-bind-field"><span>电量 ${lb}</span><select data-led-hook="${k}">${optHtml(allPats,lc[k]??255,'默认红闪')}</select></label>`).join('')+
+        `</div>`+
+        `<div class="led-bind-grid">`+
+          LED_POWER_HOOKS.map(([k,lb])=>`<label class="led-bind-field"><span>${lb}</span><select data-led-hook="${k}">${optHtml(allPats,lc[k]??255,'默认 · 不额外点亮')}</select></label>`).join('')+
+        `</div>`+
+      `</details>`+
+
+      /* Fold 2: Custom Effect Library & Semantic Creator */
+      `<details class="fold"><summary>自定义灯效库</summary>`+
+        `<div style="margin-top:8px">${customListHtml}</div>`+
+        `<div style="border-top:1px solid var(--line);margin-top:10px;padding-top:10px">`+
+          `<input class="field" id="fx-name" maxlength="20" placeholder="新建灯效名称（如：柔和双呼吸）" value="${esc(fxDraft.name)}">`+
+          `<div class="choice-row" data-fx-g="light">`+
+            [['red','红灯'],['green','黄绿灯'],['both','双灯']].map(([v,t])=>`<button type="button" aria-pressed="${fxDraft.light===v}" data-v="${v}">${t}</button>`).join('')+
+          `</div>`+
+          `<div class="choice-row" data-fx-g="pattern">`+
+            [['steady','常亮'],['breathe','呼吸'],['single','单闪'],['double','双闪'],['triple','三闪']].map(([v,t])=>`<button type="button" aria-pressed="${fxDraft.pattern===v}" data-v="${v}">${t}</button>`).join('')+
+          `</div>`+
+          `<div class="choice-row" data-fx-g="pair"${fxDraft.light==='both'?'':' hidden'}>`+
+            [['sync','双灯同步'],['alternate','双灯交替']].map(([v,t])=>`<button type="button" aria-pressed="${fxDraft.pair===v}" data-v="${v}">${t}</button>`).join('')+
+          `</div>`+
+          `<div class="range-wrap" style="padding:8px 0 4px">`+
+            `<div class="range-head"><span>灯效峰值亮度</span><strong id="fx-br-val">${fxDraft.brightness}%</strong></div>`+
+            `<input type="range" id="fx-br" min="5" max="100" step="1" value="${fxDraft.brightness}">`+
+          `</div>`+
+          `<button type="button" class="primary" id="fx-save">保存到灯效库</button>`+
+          `<p class="status" id="fx-st" role="status"></p>`+
+        `</div>`+
+      `</details>`+
+
+      /* Fold 3: Direct Manual Dual-Die Test (15s raw PWM) */
+      `<details class="fold"><summary>手动双路直调测试</summary>`+
+        `<p class="desc" style="margin-top:8px">绕过预设直接调节 A（红）/ B（黄绿）两路 PWM 亮度，临时生效 15 秒。</p>`+
+        `<div class="range-wrap" style="padding:6px 0">`+
+          `<div class="range-head"><span>A · 红灯直调</span><strong id="man-a-val">0%</strong></div>`+
+          `<input type="range" id="man-a" min="0" max="100" step="1" value="0">`+
+        `</div>`+
+        `<div class="range-wrap" style="padding:4px 0 8px">`+
+          `<div class="range-head"><span>B · 黄绿灯直调</span><strong id="man-b-val">0%</strong></div>`+
+          `<input type="range" id="man-b" min="0" max="100" step="1" value="0">`+
+        `</div>`+
+        `<button type="button" class="second" id="man-off">关闭两路灯</button>`+
+      `</details>`;
+
+    setSheet('灯光与电源',h,()=>{stopLedLivePreview(true);sheetCtx.sub=null;renderSettings();});
+
+    const saveLedPatch=async(patch,msg)=>{
+      const next={...bundle.led,...patch};
+      try{
+        await api('/api/led/config',next);
+        bundle.led=next;
+        const ledEl=$('led');if(ledEl)ledEl.classList.toggle('dim',(next.idle_brightness===0||next.profile===2)&&!isMijiaExpired());
+        if(msg)setMsg('led-st',msg,false,true);
+      }catch(e){setMsg('led-st','保存失败：'+e.message,true);}
+    };
+
+    const previewWithCurrent=(mode,overrideIb)=>{
+      ledPreviewMode=mode;
+      const cfgNow={
+        channel_a:Number($('led-ca')?.value??bundle.led.channel_a??8),
+        channel_b:Number($('led-cb')?.value??bundle.led.channel_b??85),
+        profile:bundle.led.profile??0,
+        idle_brightness:overrideIb!==undefined?overrideIb:Number($('led-ib')?.value??bundle.led.idle_brightness??100)
+      };
+      startLedLivePreview(mode,cfgNow);
+    };
+
+    /* Profile segmented tabs */
+    sheet.querySelectorAll('[data-prof]').forEach(b=>{
+      b.onclick=async()=>{
+        const p=Number(b.dataset.prof);
+        await saveLedPatch({profile:p},`已切换为「${LED_PROFILES[p]}」模式`);
+        renderSettings();
+        previewWithCurrent(p===0?(bundle.led.idle_mode||1):1,100);
+      };
+    });
+
+    /* Channel A (Red) & Channel B (Yellow-Green) limit sliders — preview BOTH LEDs steady (mode 1) at 100% idle_brightness */
+    const ca=$('led-ca'),cb=$('led-cb'),ib=$('led-ib');
+    const bindLimit=(el,valId,key,label)=>{
+      el.oninput=()=>{
+        $(valId).textContent=el.value+'%';
+        clearTimeout(ledPreviewTimer);
+        ledPreviewTimer=setTimeout(()=>previewWithCurrent(1,100),120);
+      };
+      el.onchange=()=>{
+        const v=Number(el.value);$(valId).textContent=v+'%';
+        saveLedPatch({[key]:v},`${label}已保存为 ${v}%`);
+        previewWithCurrent(1,100);
+      };
+    };
+    bindLimit(ca,'led-ca-val','channel_a','红灯亮度上限');
+    bindLimit(cb,'led-cb-val','channel_b','黄绿灯亮度上限');
+
+    $('led-prev-both').onclick=()=>{previewWithCurrent(1,100);setMsg('led-st','双色常亮预览中（按当前红/黄绿上限显示）…');};
+    $('led-prev-breathe').onclick=()=>{previewWithCurrent(2,100);setMsg('led-st','双色同相呼吸预览中…');};
+    $('lw-play').onclick=()=>{
+      if(ledPreviewPlaying){stopLedLivePreview(true);setMsg('led-st','已停止实板预览。');}
+      else previewWithCurrent(ledPreviewMode||bundle.led.idle_mode||1);
+    };
+
+    /* Standby mode, brightness, timeout */
+    $('led-idle-mode').onchange=e=>{
+      const m=Number(e.target.value);
+      saveLedPatch({idle_mode:m},`待机灯效已设为「${e.target.selectedOptions[0]?.textContent||m}」`);
+      previewWithCurrent(m||1);
+    };
+    ib.oninput=()=>{
+      $('led-ib-val').textContent=ib.value+'%';
+      clearTimeout(ledPreviewTimer);
+      ledPreviewTimer=setTimeout(()=>previewWithCurrent(bundle.led.idle_mode||1,Number(ib.value)),140);
+    };
+    ib.onchange=()=>{
+      const v=Number(ib.value);$('led-ib-val').textContent=v+'%';
+      saveLedPatch({idle_brightness:v},`待机亮度已保存为 ${v}%`);
+      previewWithCurrent(bundle.led.idle_mode||1,v);
+    };
+    $('led-idle-to').onchange=e=>{
+      const s=Number(e.target.value);
+      saveLedPatch({idle_timeout_s:s},`闲置熄灭时间已保存`);
+    };
+
+    /* Event / Battery / Power-phase hooks */
+    sheet.querySelectorAll('select[data-led-hook]').forEach(sel=>{
+      sel.onchange=()=>{
+        const k=sel.dataset.ledHook,v=Number(sel.value);
+        saveLedPatch({[k]:v},`已更新「${sel.previousElementSibling?.textContent||k}」灯效`);
+        if(v!==255)previewWithCurrent(v);
+      };
+    });
+    const bg=$('led-batt-gest');
+    if(bg)bg.onchange=()=>saveLedPatch({batt_display_gesture:Number(bg.value)},'电量查询手势已保存');
+
+    /* Custom effect library actions */
+    sheet.querySelectorAll('button[data-fx-play]').forEach(b=>{
+      b.onclick=()=>previewWithCurrent(Number(b.dataset.fxPlay),100);
+    });
+    sheet.querySelectorAll('button[data-fx-del]').forEach(b=>{
+      b.onclick=async()=>{
+        b.disabled=true;
+        try{
+          await api('/api/led/custom',{slot:Number(b.dataset.fxDel),frames:[]});
+          ledPatternsLoaded=false;await ensureLedPatterns();
+          setMsg('led-st','自定义灯效已删除。',false,true);
+        }catch(e){setMsg('led-st',e.message,true);b.disabled=false;}
+      };
+    });
+    const fxName=$('fx-name');if(fxName)fxName.oninput=()=>{fxDraft.name=fxName.value;};
+    sheet.querySelectorAll('.choice-row[data-fx-g]').forEach(row=>{
+      const g=row.dataset.fxG;
+      row.querySelectorAll('button[data-v]').forEach(b=>{
+        b.onclick=()=>{
+          fxDraft[g]=b.dataset.v;
+          row.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+          const pairRow=sheet.querySelector('.choice-row[data-fx-g="pair"]');
+          if(pairRow)pairRow.hidden=fxDraft.light!=='both';
+        };
+      });
+    });
+    const fxBr=$('fx-br');
+    if(fxBr)fxBr.oninput=()=>{fxDraft.brightness=Number(fxBr.value);$('fx-br-val').textContent=fxBr.value+'%';};
+    const fxSave=$('fx-save');
+    if(fxSave)fxSave.onclick=async()=>{
+      const nm=(fxDraft.name||'').trim();
+      if(!nm){setMsg('fx-st','请先输入灯效名称。',true);return;}
+      if(new TextEncoder().encode(nm).length>31){setMsg('fx-st','名称过长（中文建议不超过 10 字）。',true);return;}
+      const used=new Set(ledCustoms.filter(c=>c&&c.frames&&c.frames.length).map(c=>c.slot));
+      let slot=-1;for(let i=0;i<24;i++)if(!used.has(i)){slot=i;break;}
+      if(slot<0){setMsg('fx-st','灯效库已满（最多 24 个）。',true);return;}
+      fxSave.disabled=true;setMsg('fx-st','正在保存…');
+      try{
+        await api('/api/led/custom',{slot,name:nm,loop:true,frames:buildSimpleFrames(fxDraft)});
+        fxDraft.name='';ledPatternsLoaded=false;
+        await ensureLedPatterns();
+        previewWithCurrent(31+slot,100);
+        setMsg('led-st',`已保存自定义灯效「${nm}」并开始预览`,false,true);
+      }catch(e){setMsg('fx-st',e.message,true);fxSave.disabled=false;}
+    };
+
+    /* Direct manual A/B raw PWM test */
+    const manA=$('man-a'),manB=$('man-b');
+    const sendManual=(ch,val)=>{
+      stopLedLivePreview(false);
+      fetch(`/api/led?channel=${ch}&value=${val}`,{method:'POST',cache:'no-store'}).catch(()=>{});
+      setMsg('led-st',`手动直调：${ch==='a'?'红灯':'黄绿灯'} ${val}%（持续 15 秒）`);
+    };
+    if(manA){manA.oninput=()=>{$('man-a-val').textContent=manA.value+'%';};manA.onchange=()=>sendManual('a',manA.value);}
+    if(manB){manB.oninput=()=>{$('man-b-val').textContent=manB.value+'%';};manB.onchange=()=>sendManual('b',manB.value);}
+    const manOff=$('man-off');
+    if(manOff)manOff.onclick=async()=>{
+      if(manA){manA.value='0';$('man-a-val').textContent='0%';}
+      if(manB){manB.value='0';$('man-b-val').textContent='0%';}
+      stopLedLivePreview(false);
+      await fetch('/api/led?channel=a&value=0',{method:'POST'}).catch(()=>{});
+      await fetch('/api/led?channel=b&value=0',{method:'POST'}).catch(()=>{});
+      setMsg('led-st','已关闭两路手动测试灯。');
+    };
+
+    /* Power, Charging & Advanced Power Fine-Tuning */
+    const savePower=async()=>{
+      const wifi_idle_s=Number($('pwr-idle').value);
+      const charge_enabled=$('pwr-chg').checked;
+      const wifi_ps=Number($('pwr-ps').value);
+      const web_fast=$('pwr-fast').checked;
+      const light_sleep=$('pwr-ls').checked;
+      const power_active_s=Math.min(600,Math.max(5,Math.round(Number($('pwr-act').value)||30)));
+      $('pwr-act').value=String(power_active_s);
+      try{
+        await api('/api/config/power',{wifi_idle_s,wifi_ps,web_fast,light_sleep,charge_enabled,power_active_s});
+        Object.assign(bundle.config,{wifi_idle_s,wifi_ps,web_fast,light_sleep,charge_enabled,power_active_s});
+        setMsg('led-st','电源与省电参数已保存。',false,true);
+      }catch(e){setMsg('led-st',e.message,true);}
+    };
+    ['pwr-idle','pwr-chg','pwr-ps','pwr-fast','pwr-ls','pwr-act'].forEach(id=>{
+      const el=$(id);if(el)el.onchange=savePower;
+    });
+
+    updateLedWindowVisual(0,0);
+    loadBatteryTrend();
+    return;
+  }
+
+  if(sub==='ota'){
+    const o=otaInfo||{};
+    const onl=o.online||{state:'idle',progress:0};
+    const curVer=o.version||cfg.version||'—';
+    const busy=!!o.busy||['checking','downloading','verifying','rebooting'].includes(onl.state);
+    let h=`<div class="card">`+
+        liRow('产品型号',`${o.product||'luma-air'} · ${o.board||'rev1'} · ${o.edition||'wifi-product'}`,'',false)+
+        liRow('当前版本',curVer,'',false)+
+        liRow('运行槽位',o.running?`${o.running} (${o.state||'valid'})`:'—','',false)+
+      `</div>`;
+
+    if(busy){
+      const phase={checking:'正在校验 Luma Air 更新清单…',downloading:`正在下载并写入 ${onl.target_version||'新固件'}…`,verifying:'正在校验 SHA-256 与镜像头…',rebooting:'更新完成，设备正在重启…'}[onl.state]||'正在更新…';
+      h+=`<div class="card" style="padding:14px 16px">`+
+        `<p style="font-size:15px;font-weight:600">${esc(phase)}</p>`+
+        `<div class="prog"><i style="width:${Number(onl.progress||0)}%"></i></div>`+
+        `<p class="status" style="margin-top:4px">${Number(onl.progress||0)}%${onl.total?` · ${Math.round((onl.downloaded||0)/1024)} / ${Math.round(onl.total/1024)} KB`:''}</p>`+
+      `</div>`;
+    }else{
+      if(otaCheck&&otaCheck.ok){
+        if(otaCheck.update_available){
+          h+=`<div class="notice">发现适用于 <b>Luma Air</b> 的新版本 <b>${esc(otaCheck.latest)}</b>`+
+            (otaCheck.size?`（${Math.round(otaCheck.size/1024)} KB）`:'')+
+            (otaCheck.notes?`<br>${esc(otaCheck.notes)}`:'')+`</div>`;
+          h+=`<button type="button" class="primary" id="ota-online-go">立即在线更新到 ${esc(otaCheck.latest)}</button>`;
+          h+=`<button type="button" class="second" id="ota-check-btn">重新检查</button>`;
+        }else{
+          h+=`<div class="notice">当前已是最新线上版本（${esc(otaCheck.latest)}）。</div>`;
+          h+=`<button type="button" class="second" id="ota-check-btn">重新检查线上更新</button>`;
+        }
+      }else{
+        h+=`<button type="button" class="primary" id="ota-check-btn">检查线上更新</button>`;
+      }
+      if(onl.state==='error'&&onl.error){
+        h+=`<p class="status err" id="ota-st" role="status">${esc(onl.error)}</p>`;
+      }else if(otaCheck&&!otaCheck.ok&&otaCheck.error){
+        h+=`<p class="status err" id="ota-st" role="status">${esc(otaCheck.error)}</p>`;
+      }else{
+        h+=`<p class="status" id="ota-st" role="status">仅接受 Luma Air 专属清单并强制校验 SHA-256。</p>`;
+      }
+      h+=`<details class="fold"><summary>本地文件更新</summary>`+
+        `<p class="desc" style="margin-top:8px">也可以选择本地 .bin 固件文件手动更新（仅支持 Luma Air 消费版固件）。</p>`+
+        `<input class="field" id="ota-file" type="file" accept=".bin" style="padding-top:11px">`+
+        `<button type="button" class="second" id="ota-upload-btn">上传并更新</button>`+
+        `<p class="status" id="ota-up-st" role="status"></p>`+
+      `</details>`;
+    }
+
+    setSheet('固件更新',h,()=>{if(otaPollTimer){clearInterval(otaPollTimer);otaPollTimer=null;}sheetCtx.sub=null;renderSettings();});
+
+    const ck=$('ota-check-btn');
+    if(ck)ck.onclick=async()=>{
+      ck.disabled=true;ck.textContent='正在检查…';
+      setMsg('ota-st','正在连接 Luma Air 更新服务器…');
+      try{
+        otaCheck=await api('/api/ota/check');
+        renderSettings();
+      }catch(e){
+        otaCheck={ok:false,error:e.message};
+        renderSettings();
+      }
+    };
+    const goBtn=$('ota-online-go');
+    if(goBtn)goBtn.onclick=async()=>{
+      goBtn.disabled=true;
+      try{
+        await api('/api/ota/online',{});
+        startOtaPoll();
+        await fetchOtaStatus();
+      }catch(e){setMsg('ota-st',e.message,true);goBtn.disabled=false;}
+    };
+    const up=$('ota-upload-btn');
+    if(up)up.onclick=async()=>{
+      const f=$('ota-file')?.files?.[0];
+      if(!f||f.size<256){setMsg('ota-up-st','请选择有效的 .bin 固件文件。',true);return;}
+      up.disabled=true;setMsg('ota-up-st','正在上传并写入备用槽，请保持供电…');
+      try{
+        await api('/api/ota',f);
+        setMsg('ota-up-st','更新完成，设备正在重启，约 8 秒后自动刷新…',false,true);
+        setTimeout(()=>location.reload(),8000);
+      }catch(e){setMsg('ota-up-st',e.message,true);up.disabled=false;}
+    };
+    return;
+  }
+}
+
+/* ==================== PERSONAL-EDITION LED PATTERNS & LIVE PREVIEW ==================== */
+async function ensureLedPatterns(){
+  if(ledPatternsLoaded)return;
+  try{
+    const data=await api('/api/led/patterns');
+    const list=Array.isArray(data.patterns)?data.patterns.map(p=>({...p})):[];
+    try{
+      const cust=await api('/api/led/custom');
+      const ov=cust.overrides&&typeof cust.overrides==='object'?cust.overrides:{};
+      ledCustoms=Array.isArray(cust.library)?cust.library.map((slot,idx)=>({...slot,slot:idx})):[];
+      for(const[idTxt,o]of Object.entries(ov)){
+        const pat=list.find(p=>p.id===Number(idTxt));
+        if(pat&&o&&Array.isArray(o.frames)&&o.frames.length){pat.frames=o.frames;pat.loop=!!o.loop;}
+      }
+      for(const slot of ledCustoms){
+        if(slot&&Array.isArray(slot.frames)&&slot.frames.length){
+          list.push({id:31+slot.slot,name:slot.name,decorative:!!slot.loop,loop:!!slot.loop,frames:slot.frames});
+        }
+      }
+    }catch(_){ledCustoms=[];}
+    ledPatterns=list;
+    ledPatternsLoaded=true;
+    if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='led')renderSettings();
+  }catch(_){}
+}
+
+function sampleLedPattern(pat,elapsed){
+  if(!pat||!Array.isArray(pat.frames)||!pat.frames.length)return[0,0];
+  const frames=pat.frames,dur=Math.max(1,frames[frames.length-1][0]||1);
+  let t=pat.loop?elapsed%dur:Math.min(elapsed,dur);
+  let a=frames[0],b=a;
+  for(let i=1;i<frames.length;i++){b=frames[i];if(t<=b[0])break;a=b;}
+  const x=b[0]>a[0]&&t<b[0]?(t-a[0])/(b[0]-a[0]):1;
+  const e=x*x*(3-2*x);
+  return[a[1]+(b[1]-a[1])*e,a[2]+(b[2]-a[2])*e];
+}
+
+function updateLedWindowVisual(redPct,greenPct){
+  const lr=$('lw-r'),lg=$('lw-g'),lv=$('lw-val');
+  if(lr)lr.style.opacity=String(Math.max(0.08,Math.min(1,Math.sqrt(redPct/100))));
+  if(lg)lg.style.opacity=String(Math.max(0.08,Math.min(1,Math.sqrt(greenPct/100))));
+  if(lv)lv.textContent=`红 ${Math.round(redPct)}% · 黄绿 ${Math.round(greenPct)}%`;
+}
+
+function stopLedLivePreview(sendCancel){
+  ledPreviewPlaying=false;
+  if(ledPreviewRaf){cancelAnimationFrame(ledPreviewRaf);ledPreviewRaf=0;}
+  if(ledRenewTimer){clearInterval(ledRenewTimer);ledRenewTimer=null;}
+  ledPreviewId=0;
+  const btn=$('lw-play');
+  if(btn){btn.textContent='实板预览';btn.setAttribute('aria-pressed','false');}
+  updateLedWindowVisual(0,0);
+  if(sendCancel)api('/api/led/cancel',{}).catch(()=>{});
+}
+
+function startLedLivePreview(mode,cfgNow){
+  stopLedLivePreview(false);
+  ledPreviewMode=mode;
+  ledPreviewPlaying=true;
+  const pat=ledPatterns.find(p=>p.id===mode)||ledPatterns.find(p=>p.id===1)||{id:mode,name:'预览中',loop:true,decorative:true,frames:[[0,600,600],[1000,600,600]]};
+  const nm=$('lw-name');if(nm)nm.textContent=pat.name;
+  const btn=$('lw-play');if(btn){btn.textContent='停止';btn.setAttribute('aria-pressed','true');}
+
+  const ca=cfgNow?.channel_a??bundle?.led?.channel_a??8;
+  const cb=cfgNow?.channel_b??bundle?.led?.channel_b??85;
+  const prof=cfgNow?.profile??bundle?.led?.profile??0;
+  const ib=cfgNow?.idle_brightness??bundle?.led?.idle_brightness??100;
+
+  api('/api/led/preview',{
+    mode,channel_a:ca,channel_b:cb,
+    red_channel:bundle?.led?.red_channel??0,
+    profile:prof,idle_brightness:ib
+  }).then(res=>{
+    if(!ledPreviewPlaying)return;
+    ledPreviewId=res?.preview_id||0;
+    if(ledPreviewId&&pat.loop){
+      ledRenewTimer=setInterval(()=>{
+        if(!ledPreviewPlaying||!ledPreviewId)return;
+        api('/api/led/preview',{preview_id:ledPreviewId}).catch(()=>stopLedLivePreview(false));
+      },10000);
+    }
+  }).catch(()=>{});
+
+  ledPreviewStart=performance.now();
+  const dur=Math.max(1,(pat.frames?.[pat.frames.length-1]?.[0])||1000);
+  const gain=prof===1?0.2:1;
+  const brScale=pat.decorative?ib/100:1;
+  const tick=now=>{
+    if(!ledPreviewPlaying||sheetCtx.sub!=='led'){ledPreviewRaf=0;return;}
+    const el=now-ledPreviewStart;
+    const[r,g]=sampleLedPattern(pat,el);
+    const rOut=(r/10)*brScale*(ca/100)*gain;
+    const gOut=(g/10)*brScale*(cb/100)*gain;
+    updateLedWindowVisual(rOut,gOut);
+    if(!pat.loop&&el>=dur){stopLedLivePreview(false);return;}
+    ledPreviewRaf=requestAnimationFrame(tick);
+  };
+  ledPreviewRaf=requestAnimationFrame(tick);
+}
+
+function buildSimpleFrames(s){
+  const peak=Math.max(10,Math.min(1000,Math.round((s.brightness||60)*10)));
+  const light=s.light||'both',pair=s.pair||'sync';
+  const lv=w=>[w==='red'||w==='both'?peak:0,w==='green'||w==='both'?peak:0];
+  if(s.pattern==='steady'){
+    if(light==='both'&&pair==='alternate')return[[0,peak,0],[450,peak,0],[500,0,peak],[950,0,peak],[1000,peak,0]];
+    const[r,g]=lv(light);return[[0,r,g],[1000,r,g]];
+  }
+  if(s.pattern==='breathe'){
+    if(light==='both'&&pair==='alternate')return[[0,0,0],[600,peak,0],[1200,0,0],[1800,0,peak],[2400,0,0]];
+    const[r,g]=lv(light);return[[0,0,0],[900,r,g],[1800,0,0]];
+  }
+  const cnt={single:1,double:2,triple:3}[s.pattern]||1;
+  if(light==='both'&&pair==='alternate'){
+    const f=[[0,0,0]];
+    for(let i=0;i<cnt*2;i++){const at=100+i*220;f.push(i%2?[at,0,peak]:[at,peak,0]);}
+    f.push([3000,0,0]);return f;
+  }
+  const f=[[0,0,0]];const[r,g]=lv(light);
+  for(let i=0;i<cnt;i++){const at=100+i*300;f.push([at,r,g],[at+120,0,0]);}
+  f.push([3000,0,0]);return f;
+}
+
+function battStateName(s){return s===2?'充电中':s===3?'已充满':s===4?'充电异常':s===1?'放电中':'未知';}
+function drawBatteryTrend(samples,intervalMin){
+  const svgEl=$('batt-svg');if(!svgEl)return;
+  const W=640,H=160,PAD=10,span=24*60,ns='http://www.w3.org/2000/svg';
+  const x=age=>W-(Math.min(age,span)/span)*W;
+  const y=pct=>PAD+(1-pct/100)*(H-PAD*2);
+  const nodes=[];
+  const add=(tag,attrs)=>{const n=document.createElementNS(ns,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,v);nodes.push(n);return n;};
+  [0,50,100].forEach(p=>add('line',{x1:0,y1:y(p),x2:W,y2:y(p),class:'trend-grid'}));
+  const pts=samples.map(([age,pct,st])=>({age,pct,st})).sort((a,b)=>b.age-a.age);
+  const gap=intervalMin*1.5;
+  for(let i=0;i+1<pts.length;i++){
+    const c=pts[i],nx=pts[i+1];
+    if((c.st!==2&&c.st!==3)||c.age-nx.age>gap||c.pct===255||nx.pct===255)continue;
+    add('rect',{x:x(c.age),y:PAD,width:Math.max(1,x(nx.age)-x(c.age)),height:H-PAD*2,class:'trend-charge'});
+  }
+  let seg=[];
+  const flush=()=>{
+    if(seg.length>1){
+      const d=seg.map((p,i)=>`${i?'L':'M'}${x(p.age).toFixed(1)} ${y(p.pct).toFixed(1)}`).join('');
+      add('path',{d:`${d}L${x(seg[seg.length-1].age).toFixed(1)} ${H-PAD}L${x(seg[0].age).toFixed(1)} ${H-PAD}Z`,class:'trend-area'});
+      add('path',{d,class:'trend-line'});
+    }else if(seg.length===1){
+      add('circle',{cx:x(seg[0].age),cy:y(seg[0].pct),r:4.5,class:'trend-dot'});
+    }
+    seg=[];
+  };
+  for(const p of pts){
+    if(seg.length&&seg[seg.length-1].age-p.age>gap)flush();
+    if(p.pct===255)flush();else seg.push(p);
+  }
+  flush();
+  svgEl.replaceChildren(...nodes);
+}
+async function loadBatteryTrend(){
+  const sum=$('batt-sum');if(!sum||!$('batt-svg'))return;
+  try{
+    const d=await api('/api/battery/history');
+    const samples=(Array.isArray(d.samples)?d.samples:[]).filter(a=>Array.isArray(a)&&a.length===3);
+    drawBatteryTrend(samples,d.interval_min||15);
+    const valid=samples.filter(a=>a[1]!==255);
+    const last=valid[valid.length-1];
+    sum.textContent=last?`${last[1]}% · ${battStateName(last[2])}（${valid.length} 点）`:'暂无足够样本';
+    const note=$('batt-note');
+    if(note&&d.time_uncertain)note.textContent='历史已保留（部分断电间隔为近似时间轴）；浅绿背景为充电时段，空白段为缺测。';
+  }catch(e){sum.textContent='读取失败';}
+}
+async function loadLocalSlots(){
+  try{
+    localSlots=await api('/api/local');
+    if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='local')renderSettings();
+  }catch(e){setMsg('loc-st',e.message,true);}
+}
+async function scanLocalDevices(){
+  if(localScanning)return;
+  localScanning=true;if(sheetCtx.sub==='local')renderSettings();
+  try{
+    await api('/api/local/devices',{});
+    for(let i=0;i<10;i++){
+      await new Promise(r=>setTimeout(r,650));
+      const res=await api('/api/local/devices');
+      if(Array.isArray(res.devices))localScanList=res.devices;
+      if(!res.scanning)break;
+    }
+  }catch(e){setMsg('loc-st',e.message,true);}
+  finally{localScanning=false;if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='local')renderSettings();}
+}
+async function loadOfflineInfo(){
+  try{
+    offlineInfo=await api('/api/offline');
+    if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='offline')renderSettings();
+  }catch(e){setMsg('off-st',e.message,true);}
+}
+
+async function fetchOtaStatus(){
+  try{
+    otaInfo=await api('/api/ota');
+    if(sheet.open&&sheetCtx.kind==='settings'&&sheetCtx.sub==='ota')renderSettings();
+    const st=otaInfo?.online?.state;
+    if(['checking','downloading','verifying'].includes(st))startOtaPoll();
+    else if(st==='rebooting'){
+      if(otaPollTimer){clearInterval(otaPollTimer);otaPollTimer=null;}
+      setTimeout(()=>location.reload(),7000);
+    }else if(otaPollTimer){clearInterval(otaPollTimer);otaPollTimer=null;}
+  }catch(_){}
+}
+function startOtaPoll(){
+  if(otaPollTimer)return;
+  otaPollTimer=setInterval(fetchOtaStatus,900);
+}
+
+/* ==================== HA OAUTH CALLBACK ==================== */
+async function finishHaOauthIfPresent(){
+  const params=new URLSearchParams(location.search);
+  if(!params.has('code')||!params.has('state'))return;
+  let saved=null;
+  try{saved=JSON.parse(sessionStorage.getItem('luma-ha-auth'));}catch(_){}
+  sessionStorage.removeItem('luma-ha-auth');
+  history.replaceState(null,'',location.pathname);
+  if(!saved||saved.state!==params.get('state')||Date.now()-saved.created>600000)return;
+  app.className='center';
+  app.innerHTML=`<i class="spin" aria-hidden="true"></i><p class="status">正在完成 Home Assistant 授权…</p>`;
+  try{
+    await api('/api/ha/link',{url:saved.url,code:params.get('code'),client_id:location.origin});
+    await api('/api/ha/route',{route:0});
+    await api('/api/setup/finish',{}).catch(()=>{});
+  }catch(_){}
+}
+
+/* ==================== BOOT & STATUS POLLING ==================== */
+async function boot(attempt=0){
+  if(attempt===0)await finishHaOauthIfPresent();
+  try{
+    const b=await api('/api/bootstrap');
+    const s=b.setup||(await api('/api/setup'));
+    bundle=b;setup=s;
+    prevKeyCounts=(b.status?.keys||[]).map(k=>k.count||0);
+    if(setup.complete)renderHome();
+    else if(bundle.status?.wifi_connected&&location.hostname!=='192.168.4.1')renderSetupService();
+    else renderSetupWifi();
+    if(!statusTimer)statusTimer=setInterval(pollStatus,2500);
+    if(!keepaliveTimer)keepaliveTimer=setInterval(maybeSendKeepalive,5000);
+  }catch(e){
+    if(attempt<2){
+      await new Promise(r=>setTimeout(r,800));
+      return boot(attempt+1);
+    }
+    view='offline';
+    app.className='center';
+    app.innerHTML=`<h2>无法连接 Luma Air</h2><p class="desc">${esc(e.message)}</p><button type="button" class="primary" style="max-width:260px" id="btn-retry">重新连接</button>`;
+    $('btn-retry').onclick=()=>{app.innerHTML='<i class="spin" aria-hidden="true"></i><p class="status">正在重新连接…</p>';boot(0);};
+  }
+}
+
+async function pollStatus(){
+  if(!bundle)return;
+  try{
+    const st=await api('/api/status');
+    bundle.status=st;
+    const su=(wifiTesting||!setup?.complete)?(await api('/api/setup')):setup;
+    if(su)setup=su;
+    const wasOffline=pollFailCount>=2;
+    pollFailCount=0;
+
+    if(view==='home'){
+      const stEl=app.querySelector('header .state:not(.bad)');
+      if(stEl&&(wasOffline||!isMijiaExpired())){
+        const r=routeKind();
+        const bleMode=!!(bundle?.config?.ble_only||st.ble_only);
+        const batt=typeof st.battery_percent==='number'&&st.battery_percent>=0?` · ${st.battery_percent}%`:'';
+        const svcText=bleMode?'蓝牙 BLE 模式':(r==='mijia'?(bundle.mijia?.home_name?`米家 · ${bundle.mijia.home_name}`:'米家'):r==='mqtt'?(st.mqtt_connected?'MQTT 已连接':'MQTT 连接中'):(bundle.ha?.linked?'Home Assistant':'未连接服务'));
+        stEl.className='state'+((!bleMode&&!st.wifi_connected)||st.battery_low?' warn':'');
+        const sp=stEl.querySelector('span');if(sp)sp.textContent=bleMode?`蓝牙 BLE · Wi-Fi 临时管理中${batt}`:(st.wifi_connected?`在线 · ${svcText}${batt}`:'正在连接 Wi-Fi…');
+        const ledEl=$('led');if(ledEl)ledEl.classList.toggle('warn',isMijiaExpired()||!!st.battery_low||(!bleMode&&!st.wifi_connected));
+      }
+      if(Array.isArray(st.keys)){
+        st.keys.forEach((k,i)=>{
+          const row=app.querySelector(`.row[data-key="${i}"]`);
+          if(!row)return;
+          row.classList.toggle('hw-down',!!k.down);
+          if((k.count||0)>prevKeyCounts[i]){
+            prevKeyCounts[i]=k.count||0;
+            const vis=actionVisual(gestureList(i,0)[0]);
+            flashRemoteLed(vis.color);
+          }
+        });
+      }
+    }
+
+    if(wifiTesting){
+      const ws=su.wifi_state;
+      const failed=['authentication_failed','network_not_found','configuration_failed'].includes(ws);
+      const timedOut=Date.now()-wifiStartedAt>45000;
+      if(ws==='connected'){
+        wifiTesting=false;
+        const msg=location.hostname==='192.168.4.1'&&su.ip?`已连接！请切回家庭 Wi-Fi 打开 http://${su.ip}/`:'已连接家庭 Wi-Fi。';
+        setMsg('wifi-st',msg,false,true);
+        if(view==='wifi')renderSetupWifi();
+      }else if(failed||timedOut){
+        wifiTesting=false;
+        const map={authentication_failed:'密码或认证未通过，请检查后重试。',network_not_found:'找不到这个 2.4G 网络，请靠近路由器。',configuration_failed:'网络配置未能生效，请重试。'};
+        setMsg('wifi-st',map[ws]||'连接超时，请检查密码后重试。',true);
+        if(view==='wifi')renderSetupWifi();
+      }
+    }
+  }catch(_){
+    pollFailCount++;
+    if(pollFailCount>=2&&view==='home'){
+      const stEl=app.querySelector('header .state:not(.bad)');
+      const sleeps=(bundle?.config?.wifi_idle_s||0)>0;
+      if(stEl){stEl.className='state warn';const sp=stEl.querySelector('span');if(sp)sp.textContent=sleeps?'已休眠 · 短按任意键唤醒':'离线 · 正在重连…';}
+      const ledEl=$('led');if(ledEl)ledEl.classList.add('warn');
+    }
+  }
+}
+
+/* Bounded foreground interaction keepalive: keeps Wi-Fi awake while actively
+   interacting with the visible page; stops immediately on screen lock, tab
+   switch, 60s of inactivity, or the firmware's hard 10-minute cap. */
+function noteUserInteraction(){lastUserInteractionMs=Date.now();}
+['pointerdown','keydown','input','change','scroll'].forEach(ev=>{
+  window.addEventListener(ev,noteUserInteraction,{passive:true,capture:true});
+});
+async function maybeSendKeepalive(){
+  if(!bundle||document.visibilityState!=='visible'||keepaliveCapped)return;
+  const idleS=Number(bundle?.config?.wifi_idle_s||0);
+  if(!idleS)return;
+  const now=Date.now();
+  if(now-lastUserInteractionMs>=60000)return;
+  const interval=Math.min(12000,Math.max(6000,Math.floor(idleS*1000*0.45)));
+  if(now-lastKeepaliveMs<interval)return;
+  lastKeepaliveMs=now;
+  try{
+    const r=await api('/api/keepalive',{});
+    if(r&&r.capped)keepaliveCapped=true;
+  }catch(_){}
+}
+
+boot();
+</script>
+</body>
+</html>

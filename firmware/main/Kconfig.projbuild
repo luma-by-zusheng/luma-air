@@ -1,0 +1,24 @@
+menu "Luma Air"
+
+config LUMA_WIFI_PRODUCT
+    bool "Build the unified Luma Air firmware (Remote + Switchable BLE Gateway)"
+    default y
+    help
+        Builds the unified Luma Air firmware with Mijia Cloud, Home Assistant,
+        MQTT, Local LAN miIO/MIoT, BLE commissioning, and switchable BLE Gateway mode.
+
+config LUMA_OTA_MANIFEST_URL
+    string "Optional online OTA manifest URL (HTTPS latest.json)"
+    default ""
+    help
+        Optional HTTPS URL pointing to a signed/SHA-256 verified latest.json manifest
+        for one-click online firmware updates. Leave empty to use local .bin upload
+        or Chrome Web Serial flashing.
+
+config LUMA_OTA_URL_PREFIX
+    string "Allowed HTTPS URL prefix for online OTA binaries"
+    default ""
+    help
+        Restricts firmware downloads from the manifest to URLs starting with this prefix.
+
+endmenu

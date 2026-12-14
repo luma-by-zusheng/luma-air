@@ -1,0 +1,29 @@
+# Luma Air License
+
+Copyright (c) 2026 Zusheng (luma-by-zusheng)
+
+Luma Air is an open-source hardware and firmware project intended for personal
+DIY replication, education, and non-commercial community sharing. Commercial
+manufacturing, resale, or distribution without prior written permission from
+the copyright holder is prohibited.
+
+This repository is dual-licensed by component:
+
+1. **Firmware & Software (`firmware/`, scripts, tools)**
+   Licensed under the **PolyForm Noncommercial License 1.0.0**
+   (`SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0`).
+   Full official text: https://polyformproject.org/licenses/noncommercial/1.0.0/
+   See `LICENSE-FIRMWARE` for details.
+
+2. **Hardware, PCB, 3D Enclosure & Documentation (`hardware/`, `enclosure/`, `docs/`, `assets/`)**
+   Licensed under **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International**
+   (`SPDX-License-Identifier: CC-BY-NC-SA-4.0`).
+   Full official text: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+   See `LICENSE-HARDWARE` for details.
+
+## Summary (Informational — Not Legal Advice)
+
+- **Allowed**: Personal DIY builds (ordering PCBs / 3D printing enclosures for yourself, friends, or learning), studying, modifying, and sharing improvements under the same non-commercial terms with attribution.
+- **Not Allowed**: Selling assembled devices, kits, pre-flashed boards, 3D-printed shells, or using the design/firmware in commercial products or paid services without a separate written commercial license.
+
+For commercial licensing inquiries, please contact Zusheng via https://github.com/luma-by-zusheng.

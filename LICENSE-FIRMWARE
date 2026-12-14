@@ -1,0 +1,19 @@
+SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+All source code under `firmware/` in this repository is licensed under the
+PolyForm Noncommercial License 1.0.0.
+
+Copyright (c) 2026 Zusheng (luma-by-zusheng)
+
+Official license text:
+https://polyformproject.org/licenses/noncommercial/1.0.0/
+
+Key terms:
+- You may use, copy, modify, and redistribute the software for any
+  non-commercial purpose (including personal DIY builds, education,
+  research, and hobbyist projects).
+- Commercial use (including selling hardware preloaded with this firmware,
+  offering commercial kits, or integrating the code into a commercial
+  product or service) requires a separate written license from the author.
+- Retain this copyright notice and license notice in copies and derivatives.
+- The software is provided "as is", without warranty of any kind.

@@ -1,0 +1,109 @@
+# Luma Air Rev 1.0 — Hardware Specification (Source of Truth)
+# Used by firmware/tools/generate_board_pins.py during build.
+
+version: rev1
+name: Luma Air (Gen 1)
+product: Three-key wireless smart home scene controller & switchable BLE gateway (ESP32-C3)
+
+board:
+  width_mm: 28.0
+  length_mm: 99.0
+  corner_radius_mm: 3.0
+  top_corner_radius_mm: 5.0
+  layers: 2
+  thickness_mm: 1.6
+  copper_oz: 1
+  assembly: top_side_smt_only
+
+mcu:
+  part: ESP32-C3-WROOM-02-N4
+  lcsc: C2934560
+  supply_mv: 3300
+
+usb:
+  connector: TYPE-C 16PIN
+  connector_lcsc: C5178539
+  reference: J1
+  esd: USBLC6-2SC6
+  esd_lcsc: C7519
+  native_usb:
+    gpio_dm: 18
+    gpio_dp: 19
+
+charger:
+  ic: TP4056-42-ESOP8
+  lcsc: C16581
+  reference: U2
+  rprog_ohm: 6200
+  charge_current_nominal_range_ma:
+    - 177
+    - 200
+  ce_control:
+    net: CHG_EN
+    gpio: 5
+    active_high_enables_charge: true
+  chrg_status:
+    net: CHG_CHRG_N
+    gpio: 7
+  stdby_status:
+    net: CHG_STDBY_N
+    gpio: 6
+
+power:
+  regulator: XC6220B331MR-G
+  regulator_lcsc: C86534
+  load_share:
+    p_mosfet: AO3401A
+    schottky: 1N5819WS
+
+battery:
+  model: '402764'
+  cells: 1S
+  chemistry: LiPo
+  nominal_voltage_v: 3.7
+  full_voltage_v: 4.2
+  capacity_mah: 900
+  protection: PCM
+  max_pack_envelope_mm: [4.5, 28.0, 67.0]
+  connector:
+    reference: J2
+    family: JST SH1.0-2P
+    part: SM02B-SRSS-TB(LF)(SN)
+    lcsc: C160402
+    pin1: BAT+
+    pin2: GND
+    reverse_polarity_protection: none
+  adc:
+    net: BATT_ADC
+    gpio: 4
+    divider: 1M / 1M
+    cap_nf: 100
+
+status_light:
+  led: KT-0603RYG
+  lcsc: C24477
+  count: 2
+  colors:
+    - red
+    - yellow_green
+  drive:
+    topology: active_low_gpio_current_sink_pwm
+    channel_a_gpio: 10
+    channel_b_gpio: 2
+    series_resistor_ohm: 330
+
+buttons:
+  count: 3
+  pitch_mm: 22.5
+  centers_y_mm: [24.0, 1.5, -21.0]
+  part: TS-1187A-B-A-B
+  lcsc: C318884
+  gpio_mapping:
+    scene_slot_1: 0
+    scene_slot_2: 1
+    scene_slot_3: 3
+
+enclosure:
+  dimensions_mm: [37.6, 111.6, 14.55]
+  fasteners: "4x M2.5x15 socket head screws"
+  light_window_mm: [22.3, 13.8, 0.6]
