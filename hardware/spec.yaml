@@ -2,7 +2,7 @@
 # Used by firmware/tools/generate_board_pins.py during build.
 
 version: rev1
-name: Luma Air (Gen 1)
+name: Luma Air
 product: Three-key wireless smart home scene controller & switchable BLE gateway (ESP32-C3)
 
 board:

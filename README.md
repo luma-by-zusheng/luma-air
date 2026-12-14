@@ -1,68 +1,85 @@
-# Luma Air (Gen 1)
+<div align="center">
 
-**三颗实体按键，把常用的灯光与智能家居场景留在手边。**
-完整开源的一代 Luma Air Monorepo：包含 **PCB 原理图与生产文件**、**一体式 3D 打印外壳** 与 **统一 ESP-IDF 固件**（支持米家直连、Home Assistant、MQTT、局域网离线直控，并可一键切换为 Luma 蓝牙网关）。
+# Luma Air
 
-![Luma Air 三色产品渲染](./assets/hero-finishes.webp)
+**Three physical keys. Your lights and smart-home scenes, right at hand.**
 
----
+[Official Website](https://luma.zusheng.cc/air/) · [Web Serial Flasher](https://luma.zusheng.cc/air/flash/) · [Releases](https://github.com/luma-by-zusheng/luma-air/releases) · [Creator — zusheng.cc](https://zusheng.cc)
 
-## 核心特性
+**English** | [简体中文](./README.zh-CN.md)
 
-- **一体式三键工业设计**：`111.6 × 37.6 × 14.55 mm`，单 U 一体前壳 + 嵌入式对比色图标 + 半透明双色光窗 + 内嵌可拆后盖（4× M2.5×15 螺丝）。
-- **低功耗双面 2 层 PCB**：ESP32-C3-WROOM-02-N4（4 MB Flash / 400 KB SRAM）、原生 USB-C（充电 + 串口调试/刷机）、TP4056 + 负载路径管理、900 mAh 锂聚合物电池、双色独立 LED（红 + 黄绿）。
-- **多生态直连，一套固件通吃**：
-  - **米家云端直连**：内置浏览器扫码登录，直接触发米家手动场景与灯光/开关设备。
-  - **Home Assistant**：支持 REST API 与 MQTT Discovery 自动发现（按键事件 + 电量/电压传感器）。
-  - **局域网离线直控**：支持本地 miIO / MIoT 协议，断外网仍可低延迟控灯。
-  - **可切换 BLE 极低功耗模式**：支持 BTHome / Luma BLE 广播 + 蓝牙网关桥接，也可以在 Wi-Fi 模式下可选开启 BLE 状态上报。
-- **一板双角色（遥控器 ↔ 蓝牙网关）**：同一块 Luma Air 硬件与同一份固件，插电即可在网页设置中一键切换为 **Luma BLE 网关**（接收周围多个 Luma Air 按键与米家温湿度计并转发至 MQTT / 局域网），随时切回遥控器模式且保留原有登录配置。
-- **免装 App、浏览器配置与刷机**：内置局域网 Web 管理页、Wi-Fi A/B 分区 OTA 升级（支持失败自动回滚），以及基于 Chrome Web Serial 的网页一键刷机。
+<br>
 
-![Luma Air 内部结构爆炸图](./assets/exploded.webp)
+![Luma Air Finishes](./assets/hero-finishes.webp)
+
+</div>
 
 ---
 
-## 仓库目录
+## Overview
+
+**Luma Air** is a fully open-source, three-key ESP32-C3 wireless smart-home scene controller and switchable BLE gateway — designed and curated by **[Zusheng](https://zusheng.cc)**.
+
+Everything needed to fabricate, 3D print, flash, and customize your own unit lives in this Monorepo: **2-layer PCB source & manufacturing package**, **integrated single-U 3D printable enclosure**, and **unified ESP-IDF 5.5 firmware**.
+
+## Key Features
+
+- **Integrated Three-Key Industrial Design** (`111.6 × 37.6 × 14.55 mm`): Single-piece flexure front shell with flush inlaid icons, frosted dual-color diffuser window, and a recessed removable back fastened by 4× `M2.5×15` screws.
+- **2-Layer Single-Side SMT Hardware**: `ESP32-C3-WROOM-02-N4` (4 MB Flash / 400 KB SRAM), native USB-C (charging + USB Serial/JTAG flashing), `TP4056` with load-sharing power path, `900 mAh` LiPo (`402764`), and independent dual-color status LEDs (Red + Yellow-Green).
+- **Multi-Ecosystem Control — One Unified Firmware**:
+  - **Mijia Cloud Direct**: Built-in browser QR sign-in to trigger Mijia manual scenes, lights, and switches directly.
+  - **Home Assistant**: Local Wi-Fi REST API and MQTT / MQTTS (TLS 8883) with Home Assistant Discovery (key events, battery percentage, voltage, charger state).
+  - **Offline Local LAN**: Direct `miIO / MIoT` local control with millisecond response even without internet access.
+  - **Ultra-Low-Power BLE Mode**: BTHome / Luma BLE broadcasting plus optional BLE telemetry while in Wi-Fi mode.
+- **One Board, Two Roles (Remote ⇄ BLE Gateway)**: Plug any Luma Air into USB-C and flip it into a dedicated **Luma BLE Gateway** right from the browser — relaying surrounding battery-powered Air remotes and MiBeacon temperature/humidity sensors to Home Assistant, and switching back to Remote mode anytime with your original credentials preserved in NVS.
+- **No App Required**: Built-in local Web manager, A/B partition Wi-Fi OTA with automatic rollback, and zero-install [Chrome Web Serial flashing](https://luma.zusheng.cc/air/flash/).
+
+![Luma Air Exploded Architecture](./assets/exploded.webp)
+
+---
+
+## Repository Structure
 
 ```text
 luma-air/
-├── firmware/       # 统一 ESP-IDF 5.5 固件（遥控器 + 可切换 BLE 网关）
-├── hardware/       # Rev 1.0 PCB 源码（立创 EDA）、原理图 PDF、Gerber、BOM、CPL、PCBA STEP
-├── enclosure/      # 3D 打印外壳（完整分盘 .3mf + 各零件独立 .stl）
-├── docs/           # 刷机指南、配网与双角色切换、按键与灯效说明
-├── assets/         # 产品渲染图
-├── LICENSE         # 个人 DIY 非商用双协议说明
+├── firmware/       # Self-contained ESP-IDF 5.5 unified firmware (Remote + Switchable BLE Gateway)
+├── hardware/       # EasyEDA Pro PCB source, 3-sheet schematics, Gerber, JLCPCB BOM/CPL, PCBA STEP
+├── enclosure/      # Ready-to-print Bambu/Orca 3MF + standalone STL meshes & assembly guide
+├── docs/           # Flashing, setup & dual-role switching, physical combos & LED semantics
+├── assets/         # Product photography renders
+└── LICENSE         # Personal DIY non-commercial dual license
 ```
 
 ---
 
-## 快速上手（DIY 复刻流程）
+## Quick Start (DIY Build)
 
-1. **制作主板**：前往 [`hardware/`](./hardware/README.md)，直接上传 `manufacturing/` 中的 Gerber / BOM_JLC / CPL_JLC 到嘉立创（经济型单面 SMT），或用立创 EDA 专业版打开 `source/Luma_Air_Rev1.eprj2` 二次修改。
-2. **打印外壳**：前往 [`enclosure/`](./enclosure/README.md)，使用 Bambu Studio / OrcaSlicer 打开 `Luma_Air_Enclosure.3mf`（或使用 `stl/` 中的单件模型），推荐使用 PETG 打印，准备 4 颗 `M2.5×15` 螺丝与 `402764`（900 mAh）带 JST SH1.0-2P 插头的锂电池。
-   > **重要安全提示**：主板电池座无防反接保护，插电池前务必用万用表确认 **Pin 1 = BAT+（红线），Pin 2 = GND（黑线）**！
-3. **烧录固件**：用 USB-C 数据线连接电脑，访问官网 Web Serial 一键刷机页，或按照 [`docs/flashing.md`](./docs/flashing.md) 从本仓库 Release 下载 `.bin` 使用 `esptool` 刷写，也可自行用 ESP-IDF 5.5 编译 [`firmware/`](./firmware/README.md)。
-4. **配网与使用**：参考 [`docs/setup-and-modes.md`](./docs/setup-and-modes.md) 与 [`docs/buttons-and-leds.md`](./docs/buttons-and-leds.md) 连接家庭 Wi-Fi，绑定米家 / Home Assistant / 局域网设备或切换为蓝牙网关。
-
----
-
-## 开源协议（允许个人 DIY 与学习，禁止未经授权商用）
-
-本项目欢迎所有个人爱好者自由复刻、学习和改进，但**禁止商家直接用于商业生产、套件售卖或预刷固件销售**：
-
-- **固件与软件代码 (`firmware/`)**：采用 **PolyForm Noncommercial License 1.0.0**（见 [`LICENSE-FIRMWARE`](./LICENSE-FIRMWARE)）
-- **硬件、PCB、3D 外壳与文档 (`hardware/`, `enclosure/`, `docs/`)**：采用 **CC BY-NC-SA 4.0**（见 [`LICENSE-HARDWARE`](./LICENSE-HARDWARE)）
-
-详细说明请阅读 [`LICENSE`](./LICENSE)。
+1. **Fabricate the PCB**: Open [`hardware/`](./hardware/README.md) and upload `manufacturing/` (Gerber + `BOM_JLC` + `CPL_JLC`) for single-side economic SMT, or edit `source/Luma_Air_Rev1.eprj2` in EasyEDA Pro.
+2. **Print the Enclosure**: Open [`enclosure/`](./enclosure/README.md) and slice `Luma_Air_Enclosure.3mf` (PETG recommended) or individual `stl/` meshes. Prepare 4× `M2.5×15` screws and a `402764` (`900 mAh`) LiPo battery with a `JST SH1.0-2P` plug.
+   > **Safety Warning**: The battery header has no reverse-polarity protection. Always verify **`Pin 1 = BAT+ (Red)`** and **`Pin 2 = GND (Black)`** with a multimeter before plugging in the battery.
+3. **Flash Firmware**: Connect via USB-C and use the [Chrome Web Serial Flasher](https://luma.zusheng.cc/air/flash/), download prebuilt binaries from [Releases](https://github.com/luma-by-zusheng/luma-air/releases), or build [`firmware/`](./firmware/README.md) from source with ESP-IDF 5.5 (see [`docs/flashing.md`](./docs/flashing.md)).
+4. **Configure & Enjoy**: Follow [`docs/setup-and-modes.md`](./docs/setup-and-modes.md) and [`docs/buttons-and-leds.md`](./docs/buttons-and-leds.md) to join Wi-Fi, link your smart home, or switch into BLE Gateway mode.
 
 ---
 
-## English Summary
+## Pure Agent-Crafted Engineering
 
-**Luma Air (Gen 1)** is a fully open-source, three-key ESP32-C3 wireless smart home scene controller and switchable BLE gateway.
+This project is an end-to-end **100% AI Agent-crafted** open-source hardware & software work curated by **[Zusheng](https://zusheng.cc)**:
 
-- **Hardware (`hardware/`)**: 2-layer top-only SMT PCB (`28 × 99 mm`), ESP32-C3-WROOM-02-N4, native USB-C, TP4056 with load-sharing, 900 mAh LiPo (`402764`), dual-color status LEDs, EasyEDA Pro source + Gerber + JLCPCB BOM/CPL + Schematic PDFs + PCBA STEP.
-- **Enclosure (`enclosure/`)**: Integrated single-U front shell with inlaid icons, recessed rear cover (4× M2.5×15 screws), translucent light window — provided as ready-to-print `.3mf` and individual `.stl` meshes.
-- **Unified Firmware (`firmware/`)**: Self-contained ESP-IDF 5.5 project supporting Mijia Cloud direct control, Home Assistant, MQTT, Local LAN miIO/MIoT, BLE low-power mode, and one-click switching into **BLE Gateway mode** on the exact same board.
-- **License**: Free for personal DIY builds and learning; commercial use/resale prohibited without written permission (`PolyForm-Noncommercial-1.0.0` for firmware, `CC-BY-NC-SA-4.0` for hardware/enclosure/docs).
+| Discipline | Agent |
+|---|---|
+| **PCB & Industrial Enclosure Design** | **GPT-6-Astra** |
+| **Unified Firmware & Official Website** | **Gemini 4 Neon** |
+
+Explore more projects, engineering notes, and interactive experiments at **[zusheng.cc](https://zusheng.cc)** and **[luma.zusheng.cc/air](https://luma.zusheng.cc/air/)**.
+
+---
+
+## License (Personal DIY Free · Commercial Resale Prohibited)
+
+Luma Air is open for personal DIY builds, learning, and non-commercial community sharing. Commercial manufacturing, kit sales, or reselling pre-flashed units without prior written permission is prohibited:
+
+- **Firmware & Software (`firmware/`)**: **PolyForm Noncommercial License 1.0.0** ([`LICENSE-FIRMWARE`](./LICENSE-FIRMWARE))
+- **Hardware, PCB, 3D Enclosure & Docs (`hardware/`, `enclosure/`, `docs/`)**: **CC BY-NC-SA 4.0** ([`LICENSE-HARDWARE`](./LICENSE-HARDWARE))
+
+See [`LICENSE`](./LICENSE) for full details.
