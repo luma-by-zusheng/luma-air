@@ -17,7 +17,7 @@
      [3] wifi           LUMA_WIFI_*
      [4..7] IPv4        network order, zero unless wifi is LUMA_WIFI_READY
      [8] flags          LUMA_TELEMETRY_FLAG_*
-     [9] reserved       0
+     [9] led_mode       visible LED pattern id (0=off, 1..255=active pattern/charger mode)
    The company id is a placeholder in the unassigned range: this advertisement
    is read by our own gateway, not by third-party scanners. */
 #define LUMA_TELEMETRY_COMPANY_ID 0xFFFFu

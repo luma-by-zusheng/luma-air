@@ -3302,6 +3302,10 @@ void app_main(void)
             esp_err_t wake_err = air_network_wake();
             atomic_store(&s_power_fault, wake_err != ESP_OK);
             if (wake_err == ESP_OK) {
+                /* Lock Wi-Fi into full-speed active window immediately on explicit wake
+                   so the first /api/bootstrap request never stalls in modem sleep. */
+                power_activity();
+                power_sync(false);
                 /* The radio is the thing a wake failure must report; a web
                    server that refuses to start is recoverable inside the
                    retry window and must not pin the device awake. */
@@ -3397,6 +3401,10 @@ void app_main(void)
         /* The status advertisement is the only telemetry the gateway sees while
            the station is down, so it carries the battery, the radio mode and the
            management address. */
+        air_led_runtime_t ble_led_rt;
+        air_led_runtime(&ble_led_rt);
+        int visible_led = (ble_led_rt.mode == AIR_LED_OFF && ble_led_rt.red_mode >= 0)
+            ? ble_led_rt.red_mode : ble_led_rt.mode;
         air_ble_telemetry_t telemetry = {
             .battery = batt.percent,
             .mode = s_ble_mode ? LUMA_MODE_LOW_POWER : LUMA_MODE_FULL_WIFI,
@@ -3405,6 +3413,7 @@ void app_main(void)
             .flags = (batt.state == AIR_BATT_STATE_CHARGING ? LUMA_TELEMETRY_FLAG_CHARGING : 0) |
                      (batt.usb_present ? LUMA_TELEMETRY_FLAG_USB : 0) |
                      (air_lock_active() ? LUMA_TELEMETRY_FLAG_LOCKED : 0),
+            .led_mode = (visible_led > 0 && visible_led <= 255) ? (uint8_t)visible_led : 0,
         };
         if (telemetry.wifi == LUMA_WIFI_READY) {
             char ip[16];

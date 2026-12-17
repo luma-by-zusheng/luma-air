@@ -298,8 +298,10 @@ esp_err_t air_network_wake(void)
      * after an unsuccessful connection; only an actual radio wake or an
      * otherwise unscheduled disconnected station may connect immediately. */
     portENTER_CRITICAL(&s_retry_lock);
-    if (was_suspended || (!s_sta_connected && !s_retry_at_us && !s_connect_deadline_us))
+    if (was_suspended || !s_sta_connected) {
         s_retry_at_us = esp_timer_get_time();
+        s_connect_deadline_us = 0;
+    }
     portEXIT_CRITICAL(&s_retry_lock);
     ESP_LOGI(TAG, "wake: configured=%d started_before=%d", s_wifi_configured, s_started);
     return ESP_OK;

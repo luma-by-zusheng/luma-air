@@ -14,6 +14,7 @@ typedef struct {
     uint8_t wifi;     /* LUMA_WIFI_* */
     uint8_t ip[4];    /* network order, zero unless wifi is LUMA_WIFI_READY */
     uint8_t flags;    /* LUMA_TELEMETRY_FLAG_* */
+    uint8_t led_mode; /* visible LED pattern id (0=off, >0=active pattern/charger mode) */
 } air_ble_telemetry_t;
 
 esp_err_t air_ble_start(void);

@@ -59,10 +59,10 @@ static uint32_t status_interval_ms(air_ble_telemetry_t telemetry)
 {
     /* BLE status also carries the connectable control service used for a
        remote Wi-Fi wake. Keep discovery fast during USB or active Wi-Fi
-       management, but advertise only every 10 s in battery standby in BOTH
-       radio modes. The gateway must allow >30 s before declaring offline. */
+       management (2 s), and advertise every 2.5 s in battery standby in BOTH
+       radio modes for responsive remote wake with minimal power draw. */
     return (telemetry.flags & LUMA_TELEMETRY_FLAG_USB) ||
-           telemetry.wifi != LUMA_WIFI_OFF ? 2000u : 10000u;
+           telemetry.wifi != LUMA_WIFI_OFF ? 2000u : 2500u;
 }
 
 static void on_reset(int reason)
@@ -137,7 +137,7 @@ static void status_advertise(void)
     data[n++] = telemetry.wifi;
     memcpy(data + n, telemetry.ip, 4); n += 4;
     data[n++] = telemetry.flags;
-    data[n++] = 0; /* reserved */
+    data[n++] = telemetry.led_mode;
     char name[9];air_ble_control_name(name);
     data[n++] = 9; data[n++] = 0x09; memcpy(data + n, name, 8); n += 8;
     uint32_t interval_ms = status_interval_ms(telemetry);
