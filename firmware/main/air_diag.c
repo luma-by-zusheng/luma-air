@@ -75,14 +75,14 @@ void air_diag_poll(const air_diag_input_t *in)
     }
     uint32_t dt = in->now_ms - s_last_ms;
     s_last_ms = in->now_ms;
-    if (dt > 5000u) dt = 5000u; /* don't invent residency during a stalled poll */
+    if (dt > 65000u) dt = 65000u; /* tolerate 30 s event-driven battery standby polls */
     if (in->sleep_eligible) s_eligible_ms += dt;
     if (in->led_locked) s_led_lock_ms += dt;
     if (in->wifi_on) s_wifi_ms += dt;
     if (in->usb_connected) s_usb_ms += dt;
     uint32_t slept = in->actual_sleep_ms - s_previous_sleep_ms;
     s_previous_sleep_ms = in->actual_sleep_ms;
-    if (slept <= 5000u) s_sleep_ms += slept;
+    if (slept <= 65000u) s_sleep_ms += slept;
     if ((uint32_t)(in->now_ms - s_start_ms) < AIR_DIAG_INTERVAL_MS) return;
 
     air_diag_point_t point = {

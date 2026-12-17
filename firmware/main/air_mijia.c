@@ -99,6 +99,7 @@ static mijia_qr_state_t s_qr = {.state = "idle"};
 static SemaphoreHandle_t s_lock;
 static SemaphoreHandle_t s_http_lock;
 static QueueHandle_t s_events;
+static TaskHandle_t s_mijia_worker;
 static atomic_bool s_qr_running;
 static atomic_uint s_qr_generation;
 static int64_t s_clock_offset_ms; /* server_unix_ms - uptime_ms */
@@ -1095,11 +1096,17 @@ done:
     air_network_work_end();
 }
 
+static bool ensure_mijia_worker(void);
+
 esp_err_t air_mijia_qr_start(char *reason, size_t reason_cap)
 {
     if (!s_lock || !s_events || !air_network_sta_connected()) {
         if (reason && reason_cap) snprintf(reason, reason_cap, "请先连接家庭 Wi-Fi");
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!ensure_mijia_worker()) {
+        if (reason && reason_cap) snprintf(reason, reason_cap, "内存不足，请稍后重试");
+        return ESP_ERR_NO_MEM;
     }
     /* Bump generation so any active async long-poll exits within ~150 ms and
      * immediately picks up the newly queued QR session without rejecting clicks. */
@@ -1907,18 +1914,27 @@ static void mijia_worker_task(void *unused)
     }
 }
 
+static bool ensure_mijia_worker(void)
+{
+    if (s_mijia_worker) return true;
+    if (!s_events) return false;
+    return xTaskCreate(mijia_worker_task, "mijia_exec", 6144, NULL, 4, &s_mijia_worker) == pdPASS;
+}
+
 esp_err_t air_mijia_start(void)
 {
     if (!s_events) s_events = xQueueCreate(4, sizeof(mijia_work_item_t));
     if (!s_events) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(mijia_worker_task, "mijia_exec", 6144, NULL, 4, NULL) != pdPASS)
-        return ESP_ERR_NO_MEM;
+    /* Lazy-create the 6 KiB Mijia worker only when Mijia is linked (or when QR
+       login starts) so HA/MQTT-only devices preserve +6 KiB contiguous heap. */
+    if (air_mijia_linked() && !ensure_mijia_worker()) return ESP_ERR_NO_MEM;
     return ESP_OK;
 }
 
 bool air_mijia_queue_key(int key_index, air_key_gesture_t gesture, uint32_t feedback)
 {
     if (!s_events || !air_mijia_linked() || key_index < 0 || key_index > 2) return false;
+    if (!ensure_mijia_worker()) return false;
     mijia_work_item_t ev = {
         .kind = MIJIA_WORK_KEY,
         .key = (uint8_t)key_index,

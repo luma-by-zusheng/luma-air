@@ -76,6 +76,17 @@
 
 /* Deep-sleep timer boots only check power until this latch is released. */
 static RTC_DATA_ATTR bool s_battery_reserve;
+/* Ultra-low-power (~20 uA) idle Deep Sleep latch when BLE standby is off. */
+static RTC_DATA_ATTR bool s_idle_deep_sleep;
+static TaskHandle_t s_main_task;
+static int s_deep_wake_key = -1;
+#define AIR_IDLE_DEEP_SLEEP_DELAY_MS 120000u
+#define AIR_IDLE_DEEP_SLEEP_USB_CHECK_US 60000000ULL
+
+static inline void wake_main_loop(void)
+{
+    if (s_main_task) xTaskNotifyGive(s_main_task);
+}
 
 static const char *TAG = "air_debug";
 static const gpio_num_t s_key_gpio[3] = {AIR_GPIO_KEY1, AIR_GPIO_KEY2, AIR_GPIO_KEY3};
@@ -153,6 +164,7 @@ static void power_activity(void)
 {
     atomic_store(&s_last_activity_ms, power_now());
     atomic_store(&s_keepalive_start_ms, 0);
+    wake_main_loop();
 }
 
 static esp_err_t start_web(void); /* defined with the other web setup helpers */
@@ -240,6 +252,7 @@ static void request_network_wake(void)
     power_activity();
     if (air_network_suspended()) atomic_store(&s_network_recovering, true);
     atomic_store(&s_wake_network, true);
+    wake_main_loop();
 }
 static bool dispatch_wifi_key(int key, air_key_gesture_t gesture, uint32_t feedback)
 {
@@ -503,6 +516,7 @@ static void key_scan_task(void *unused)
                 &product_chord,s_key_down[0],s_key_down[2],s_key_down[1],scan_ms);
             if (chord_event != AIR_PRODUCT_CHORD_NONE) {
                 atomic_fetch_or(&s_product_chord_events, 1u << (unsigned)chord_event);
+                wake_main_loop();
                 /* A dedicated management gesture must not complete any
                  * pending first tap, short, double or long HA/MQTT action. */
                 suppress_release[0] = suppress_release[2] = true;
@@ -523,6 +537,7 @@ static void key_scan_task(void *unused)
                 gesture_key = -1;
                 air_led_hold(true);
                 atomic_store(&s_reopen_setup, true);
+                wake_main_loop();
             }
         }
         for (int i = 0; i < 3; ++i) {
@@ -3104,6 +3119,25 @@ static void battery_reserve_sleep(void)
     esp_deep_sleep(AIR_BATT_POWER_CHECK_US);
 }
 
+static void idle_deep_sleep(void)
+{
+    /* Ultra-low-power standby (~20 uA) when BLE discovery is off and Wi-Fi has
+       been suspended on battery. All 3 physical keys sit on ESP32-C3 RTC GPIOs
+       (0/1/3) so any key press wakes immediately; a 60 s timer polls USB power. */
+    s_idle_deep_sleep = true;
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    air_battery_hold_charge_for_deep_sleep();
+    const uint64_t key_mask = (1ULL << AIR_GPIO_KEY1) |
+                              (1ULL << AIR_GPIO_KEY2) |
+                              (1ULL << AIR_GPIO_KEY3);
+    if (esp_deep_sleep_enable_gpio_wakeup(key_mask, ESP_GPIO_WAKEUP_GPIO_LOW) == ESP_OK) {
+        esp_sleep_enable_timer_wakeup(AIR_IDLE_DEEP_SLEEP_USB_CHECK_US);
+        ESP_LOGI(TAG, "idle deep sleep: 3-key GPIO wake + 60s USB check");
+        esp_deep_sleep_start();
+    }
+    s_idle_deep_sleep = false;
+}
+
 static void battery_stop_radios(void *unused)
 {
     (void)unused;
@@ -3115,6 +3149,7 @@ static void battery_stop_radios(void *unused)
 
 void app_main(void)
 {
+    s_main_task = xTaskGetCurrentTaskHandle();
     ESP_LOGI(TAG, "Luma Air setup firmware");
     esp_pm_config_t initial_pm = {.max_freq_mhz = 160, .min_freq_mhz = 40, .light_sleep_enable = false};
     ESP_ERROR_CHECK(esp_pm_configure(&initial_pm));
@@ -3158,10 +3193,29 @@ void app_main(void)
     }
 #endif
     air_battery_start(charge_enabled);
+    bool idle_deep_wake = s_idle_deep_sleep && esp_reset_reason() == ESP_RST_DEEPSLEEP;
+    if (idle_deep_wake) {
+        esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+        if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            if (!air_battery_external_power()) {
+                idle_deep_sleep();
+            }
+        } else if (wake_cause == ESP_SLEEP_WAKEUP_GPIO) {
+            uint64_t wake_pins = esp_sleep_get_gpio_wakeup_status();
+            for (int i = 0; i < 3; ++i) {
+                if (wake_pins & (1ULL << s_key_gpio[i])) {
+                    s_deep_wake_key = i;
+                    break;
+                }
+            }
+        }
+        s_idle_deep_sleep = false;
+    }
     bool reserve_wake = s_battery_reserve && esp_reset_reason() == ESP_RST_DEEPSLEEP;
     /* The ADC divider and charger pins need time to settle. With CE off, a
        reserve wake gives USB data hosts extra time to start sending SOF. */
-    vTaskDelay(pdMS_TO_TICKS(reserve_wake && !charge_enabled ? 1000 : 250));
+    vTaskDelay(pdMS_TO_TICKS(idle_deep_wake ? 20 : (reserve_wake && !charge_enabled ? 1000 : 250)));
     if (air_batt_boot_protect(reserve_wake, air_battery_external_power(), -1)) battery_reserve_sleep();
     s_battery_reserve = false;
     bool critical_boot = air_battery_boot_critical();
@@ -3264,6 +3318,15 @@ void app_main(void)
     }
     if (xTaskCreate(key_scan_task, "key_scan", key_task_stack, NULL, 5, &s_key_task) != pdPASS)
         ESP_LOGE(TAG, "Scene key scanner unavailable: out of memory");
+    if (s_deep_wake_key >= 0 && s_deep_wake_key < 3 && !air_lock_active()) {
+        int wk = s_deep_wake_key;
+        s_deep_wake_key = -1;
+        uint32_t fb = air_led_begin();
+        if (!s_ble_mode) request_network_wake();
+        send_key_event(wk, AIR_KEY_SHORT, fb);
+    }
+    bool was_external_power = false;
+    uint32_t standby_since_ms = 0;
     for (;;) {
         air_battery_poll(air_network_suspended());
         air_batt_status_t batt;
@@ -3533,8 +3596,13 @@ void app_main(void)
                                     air_mqtt_connected()))
             atomic_store(&s_network_recovering, false);
         /* Never cut off Wi-Fi while on external USB power (charger or USB host);
-           on battery power, strictly enforce wifi_idle_s to stop the Wi-Fi radio. */
+           on battery power, grant a fresh idle window on USB unplug, then strictly
+           enforce wifi_idle_s to stop the Wi-Fi radio. */
         bool on_external_power = batt.usb_present || usb_serial_jtag_is_connected();
+        if (was_external_power && !on_external_power) {
+            power_activity();
+        }
+        was_external_power = on_external_power;
         if (idle_s && !on_external_power && s_wake_keys && !atomic_load(&s_power_fault) && keys_released &&
             !atomic_load(&s_wake_pending) && !air_network_suspended() && !air_network_setup_active() &&
             (uint32_t)(power_now() - atomic_load(&s_last_activity_ms)) >= idle_s * 1000u) {
@@ -3597,6 +3665,21 @@ void app_main(void)
             .ble_failures = air_ble_failures(),
         };
         air_diag_poll(&diagnostic);
-        vTaskDelay(pdMS_TO_TICKS(500));
+        bool battery_standby = air_network_suspended() && !on_external_power && !s_web &&
+            keys_released && !atomic_load(&s_wake_network) && !atomic_load(&s_wake_pending) &&
+            !air_network_setup_active() && batt.level == AIR_BATT_LEVEL_NORMAL;
+        if (battery_standby) {
+            if (!standby_since_ms) standby_since_ms = power_now();
+            if (!s_ble_mode && !s_config.ble_telemetry && !air_ble_started() &&
+                !air_lock_active() && !ota_pending_verification() &&
+                (uint32_t)(power_now() - standby_since_ms) >= AIR_IDLE_DEEP_SLEEP_DELAY_MS) {
+                idle_deep_sleep();
+            }
+        } else {
+            standby_since_ms = 0;
+        }
+        /* Event-driven standby: wake immediately (<1 ms) on any key/BLE/HTTP event,
+           otherwise sleep 30 s in battery standby instead of 500 ms (60x fewer wakeups). */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(battery_standby ? 30000u : 500u));
     }
 }

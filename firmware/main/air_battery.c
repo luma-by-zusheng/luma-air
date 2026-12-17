@@ -51,8 +51,8 @@ static const char *TAG = "air_battery";
 /* NVS writes are wear-limited: at most one every 15 minutes, plus one per
    completed charge session or first learned full anchor. */
 #define AIR_BATT_SAVE_INTERVAL_MS 900000u
-/* A stalled loop must not be able to bank minutes it did not observe. */
-#define AIR_BATT_MAX_POLL_GAP_MS 5000u
+/* Allow 30 s event-driven standby intervals while bounding stalled loops. */
+#define AIR_BATT_MAX_POLL_GAP_MS 65000u
 
 #define AIR_BATT_HIST_VERSION 1u
 #define AIR_BATT_SOC_VERSION 2u

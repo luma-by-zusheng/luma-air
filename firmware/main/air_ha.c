@@ -56,6 +56,7 @@ static air_ha_config_t *s_config_ptr;
 static SemaphoreHandle_t s_lock;
 static SemaphoreHandle_t s_webhook_lock;
 static QueueHandle_t s_events;
+static TaskHandle_t s_ha_worker;
 static volatile const char *s_state = "not_linked";
 static volatile uint32_t s_sent;
 static volatile uint32_t s_failed;
@@ -1297,17 +1298,27 @@ static void key_worker(void *unused)
     }
 }
 
+static bool ensure_ha_worker(void)
+{
+    if (s_ha_worker) return true;
+    if (!s_lock || !s_events) return false;
+    return xTaskCreate(key_worker, "ha_events", 8192, NULL, 4, &s_ha_worker) == pdPASS;
+}
+
 esp_err_t air_ha_start(void)
 {
-    s_events = xQueueCreate(8, sizeof(key_event_t));
+    if (!s_events) s_events = xQueueCreate(8, sizeof(key_event_t));
     if (!s_lock || !s_events) return ESP_ERR_NO_MEM;
-    return xTaskCreate(key_worker, "ha_events", 8192, NULL, 4, NULL) == pdPASS ?
-           ESP_OK : ESP_ERR_NO_MEM;
+    /* Lazy-create the 8 KiB HA worker only when HA is linked so Mijia-only
+       devices keep +8 KiB contiguous heap for mbedTLS + BLE coexistence. */
+    if (air_ha_linked() && !ensure_ha_worker()) return ESP_ERR_NO_MEM;
+    return ESP_OK;
 }
 
 bool air_ha_queue_key(int key_index, air_key_gesture_t gesture, uint32_t feedback)
 {
     if (!s_events || !air_ha_linked() || key_index < 0 || key_index > 2) return false;
+    if (!ensure_ha_worker()) return false;
     if (!air_network_sta_connected()) return false;
     key_event_t event = {.key = key_index, .gesture = gesture, .feedback = feedback,
         .identity = air_event_new(), .route = air_ha_route()};

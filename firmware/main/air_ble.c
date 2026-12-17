@@ -28,8 +28,12 @@
 
 void ble_store_config_init(void);
 
+#ifndef BLE_HS_FOREVER
+#define BLE_HS_FOREVER INT32_MAX
+#endif
+
 static const char *TAG = "air_ble";
-typedef struct { unsigned key; air_key_gesture_t gesture; uint32_t feedback; air_event_t identity; } key_event_t;
+typedef struct { bool is_refresh; unsigned key; air_key_gesture_t gesture; uint32_t feedback; air_event_t identity; } key_event_t;
 static QueueHandle_t s_events;
 static SemaphoreHandle_t s_done;
 static atomic_bool s_ready;
@@ -44,7 +48,10 @@ static uint8_t s_addr_type;
 static atomic_bool s_button_active;
 static portMUX_TYPE s_telemetry_lock = portMUX_INITIALIZER_UNLOCKED;
 static air_ble_telemetry_t s_telemetry = {.battery = 0xFF, .mode = LUMA_MODE_LOW_POWER, .wifi = LUMA_WIFI_OFF};
-static void status_advertise(void);
+static air_ble_telemetry_t s_adv_telemetry;
+static uint32_t s_adv_interval_ms;
+static bool s_adv_valid;
+static void status_advertise(bool force_refresh);
 
 static air_ble_telemetry_t telemetry_snapshot(void)
 {
@@ -92,7 +99,7 @@ static void on_sync(void)
         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     if (rc) ESP_LOGE(TAG, "BLE address unavailable: %d", rc);
-    else status_advertise();
+    else status_advertise(false);
 }
 
 static void host_task(void *unused)
@@ -109,21 +116,28 @@ static int on_gap(struct ble_gap_event *event, void *button)
         if (button) {
             atomic_store(&s_completion_reason, event->adv_complete.reason);
             xSemaphoreGive(s_done);
-        } else status_advertise(); /* the payload is rebuilt with fresh telemetry */
+        } else status_advertise(false); /* resume autonomous advertising if stopped */
     }
     if (event->type == BLE_GAP_EVENT_DISCONNECT ||
-        (event->type == BLE_GAP_EVENT_CONNECT && event->connect.status))status_advertise();
+        (event->type == BLE_GAP_EVENT_CONNECT && event->connect.status)) status_advertise(false);
     return 0;
 }
 
-/* The status advertisement is what the gateway discovers the device by, in both
-   radio modes, so it carries the identity, the battery and the transport state
-   instead of a routing marker for the deleted configuration service. */
-static void status_advertise(void)
+/* The status advertisement runs autonomously in the BLE controller (BLE_HS_FOREVER)
+   with zero periodic CPU wakeups; payload/interval are only rebuilt when telemetry
+   actually changes or after a button burst / GATT disconnect. */
+static void status_advertise(bool force_refresh)
 {
     if (!air_event_accepting() || !air_ble_ready() || atomic_load(&s_button_active) ||
-        !air_ble_control_advertising_allowed() || ble_gap_adv_active()) return;
+        !air_ble_control_advertising_allowed()) return;
     air_ble_telemetry_t telemetry = telemetry_snapshot();
+    uint32_t interval_ms = status_interval_ms(telemetry);
+    if (ble_gap_adv_active()) {
+        if (!force_refresh) return;
+        if (s_adv_valid && interval_ms == s_adv_interval_ms &&
+            memcmp(&telemetry, &s_adv_telemetry, sizeof(telemetry)) == 0) return;
+        ble_gap_adv_stop();
+    }
     uint8_t data[31];
     unsigned n = 0;
     data[n++] = 2; data[n++] = 0x01; data[n++] = 0x06; /* general discoverable, no BR/EDR */
@@ -140,18 +154,19 @@ static void status_advertise(void)
     data[n++] = telemetry.led_mode;
     char name[9];air_ble_control_name(name);
     data[n++] = 9; data[n++] = 0x09; memcpy(data + n, name, 8); n += 8;
-    uint32_t interval_ms = status_interval_ms(telemetry);
     uint16_t interval_units = (uint16_t)(interval_ms * 8u / 5u); /* 0.625 ms */
     struct ble_gap_adv_params p={.conn_mode=BLE_GAP_CONN_MODE_UND,.disc_mode=BLE_GAP_DISC_MODE_GEN,
         .itvl_min=interval_units,.itvl_max=interval_units};
-    /* A running advertisement keeps whatever payload it was given, so the
-       telemetry (battery, radio mode, management address) would freeze at
-       boot. Let it lapse and rebuild instead of rewriting under an active
-       advertiser. */
     if(ble_gap_adv_active())return;
     int rc=ble_gap_adv_set_data(data,n);
-    if(!rc)rc=ble_gap_adv_start(s_addr_type,NULL,(int32_t)(interval_ms * 2u),&p,on_gap,NULL);
-    if(rc && rc!=BLE_HS_EALREADY)ESP_LOGW(TAG,"status advertisement failed: %d",rc);
+    if(!rc)rc=ble_gap_adv_start(s_addr_type,NULL,BLE_HS_FOREVER,&p,on_gap,NULL);
+    if(!rc){
+        s_adv_telemetry = telemetry;
+        s_adv_interval_ms = interval_ms;
+        s_adv_valid = true;
+    } else if(rc!=BLE_HS_EALREADY){
+        ESP_LOGW(TAG,"status advertisement failed: %d",rc);
+    }
 }
 
 static void event_task(void *unused)
@@ -160,10 +175,12 @@ static void event_task(void *unused)
     uint8_t packet_id = (uint8_t)esp_random();
     key_event_t event;
     for (;;) {
-        /* Queue insertion still wakes this task immediately for a key. This
-           timeout only retries status advertising after an idle failure. */
-        uint32_t retry_ms = status_interval_ms(telemetry_snapshot());
-        if (xQueueReceive(s_events, &event, pdMS_TO_TICKS(retry_ms)) != pdTRUE) {status_advertise();continue;}
+        /* Block indefinitely when autonomous advertising is healthy (zero idle CPU wakeups);
+           only poll on a 5 s fallback if an earlier adv_start failed. */
+        TickType_t wait_ticks = (ble_gap_adv_active() || !air_ble_ready() ||
+            !air_ble_control_advertising_allowed()) ? portMAX_DELAY : pdMS_TO_TICKS(5000);
+        if (xQueueReceive(s_events, &event, wait_ticks) != pdTRUE) { status_advertise(false); continue; }
+        if (event.is_refresh) { status_advertise(true); continue; }
         if (!atomic_load(&s_ready) || !air_event_current(&event.identity)) { atomic_fetch_add(&s_failed, 1); air_led_finish(event.feedback, AIR_LED_RESULT_FAILED); continue; }
         atomic_store(&s_button_active,true);
         ble_gap_adv_stop();
@@ -184,7 +201,7 @@ static void event_task(void *unused)
             atomic_fetch_add(&s_failed, 1);
             ESP_LOGW(TAG, "button broadcast failed: %d", rc);
             air_led_finish(event.feedback, AIR_LED_RESULT_FAILED);
-            atomic_store(&s_button_active,false);status_advertise();
+            atomic_store(&s_button_active,false);status_advertise(false);
             continue;
         }
         /* Wait for the host, rather than guessing when the controller stopped. */
@@ -197,7 +214,7 @@ static void event_task(void *unused)
             ble_gap_adv_stop();
             air_led_finish(event.feedback, AIR_LED_RESULT_UNCERTAIN);
         }
-        atomic_store(&s_button_active,false);status_advertise();
+        atomic_store(&s_button_active,false);status_advertise(false);
     }
 }
 
@@ -243,9 +260,17 @@ bool air_ble_started(void) { return atomic_load(&s_start_state) == 2; }
 void air_ble_set_telemetry(const air_ble_telemetry_t *telemetry)
 {
     if (!telemetry) return;
+    bool changed = false;
     portENTER_CRITICAL(&s_telemetry_lock);
-    s_telemetry = *telemetry;
+    if (memcmp(&s_telemetry, telemetry, sizeof(*telemetry)) != 0) {
+        s_telemetry = *telemetry;
+        changed = true;
+    }
     portEXIT_CRITICAL(&s_telemetry_lock);
+    if (changed && s_events && air_ble_ready()) {
+        key_event_t refresh = {.is_refresh = true};
+        (void)xQueueSend(s_events, &refresh, 0);
+    }
 }
 
 void air_ble_address(char *out, size_t size)
@@ -264,6 +289,6 @@ unsigned air_ble_failures(void) { return atomic_load(&s_failed); }
 bool air_ble_queue_key(unsigned key, air_key_gesture_t gesture, uint32_t feedback)
 {
     if (key >= 3 || !s_events || !air_ble_ready()) return false;
-    key_event_t event = {.key = key, .gesture = gesture, .feedback = feedback, .identity = air_event_new()};
+    key_event_t event = {.is_refresh = false, .key = key, .gesture = gesture, .feedback = feedback, .identity = air_event_new()};
     return xQueueSend(s_events, &event, 0) == pdTRUE;
 }

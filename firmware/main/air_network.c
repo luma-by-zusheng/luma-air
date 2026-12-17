@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdatomic.h>
 
+#include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -63,8 +64,30 @@ static atomic_uint s_scan_status;
 static int64_t s_scan_deadline_us;
 static bool s_scan_prepared;
 static atomic_bool s_scan_draining;
+/* Persisted across Light Sleep and Deep Sleep in RTC slow memory so Wi-Fi wake
+   uses single-channel fast scan (~0.5 s) instead of full 1-13 channel scan (~3 s). */
+static RTC_DATA_ATTR uint8_t s_fast_channel;
+static RTC_DATA_ATTR uint8_t s_fast_bssid[6];
+static RTC_DATA_ATTR char s_fast_ssid[33];
+static RTC_DATA_ATTR bool s_fast_valid;
 #define SUSPENDED (1u << 31)
 #define RECOVERING (1u << 30)
+
+static void apply_sta_fast_hint(wifi_config_t *sta)
+{
+    if (s_fast_valid && s_fast_channel >= 1 && s_fast_channel <= 13 &&
+        strcmp(s_fast_ssid, (const char *)sta->sta.ssid) == 0) {
+        sta->sta.channel = s_fast_channel;
+        sta->sta.bssid_set = true;
+        memcpy(sta->sta.bssid, s_fast_bssid, 6);
+        sta->sta.scan_method = WIFI_FAST_SCAN;
+    } else {
+        sta->sta.channel = 0;
+        sta->sta.bssid_set = false;
+        memset(sta->sta.bssid, 0, 6);
+        sta->sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    }
+}
 
 void air_network_response_received(void)
 {
@@ -339,7 +362,13 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         portEXIT_CRITICAL(&s_retry_lock);
         if (s_sta_wanted && !air_network_suspended()) {
             ESP_LOGW(TAG, "station disconnected (reason %d)", event->reason);
-            if (!scheduled) sta_retry_schedule();
+            if (!scheduled) {
+                /* Drop cached channel/BSSID on connection failure so the next retry
+                   falls back to full all-channel scan if the router moved channels. */
+                s_fast_valid = false;
+                s_fast_channel = 0;
+                sta_retry_schedule();
+            }
         } else {
             portENTER_CRITICAL(&s_retry_lock);
             s_retry_at_us = 0;
@@ -362,6 +391,13 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         atomic_store(&s_recovery_pending, false);
         portEXIT_CRITICAL(&s_retry_lock);
         ESP_LOGI(TAG, "station ready, IP %s", s_sta_ip);
+        wifi_ap_record_t ap = {0};
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.primary >= 1 && ap.primary <= 13 && ap.ssid[0]) {
+            s_fast_channel = ap.primary;
+            memcpy(s_fast_bssid, ap.bssid, 6);
+            snprintf(s_fast_ssid, sizeof(s_fast_ssid), "%s", (const char *)ap.ssid);
+            s_fast_valid = true;
+        }
         if (!s_sntp_started) {
             esp_sntp_config_t clock_config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
             esp_err_t clock_err = esp_netif_sntp_init(&clock_config);
@@ -436,8 +472,8 @@ esp_err_t air_network_start(const air_config_t *config)
         wifi_config_t sta = {0};
         memcpy(sta.sta.ssid, config->wifi_ssid, strlen(config->wifi_ssid));
         memcpy(sta.sta.password, config->wifi_password, strlen(config->wifi_password));
-        sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
         sta.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        apply_sta_fast_hint(&sta);
         err = esp_wifi_set_config(WIFI_IF_STA, &sta);
         if (err != ESP_OK) return err;
     }
@@ -708,7 +744,18 @@ void air_network_poll(void)
     }
     portEXIT_CRITICAL(&s_retry_lock);
     if (connect) {
-        ESP_LOGI(TAG, "station connecting now");
+        wifi_config_t sta = {0};
+        if (esp_wifi_get_config(WIFI_IF_STA, &sta) == ESP_OK && sta.sta.ssid[0]) {
+            uint8_t prev_ch = sta.sta.channel;
+            bool prev_bssid = sta.sta.bssid_set;
+            wifi_scan_method_t prev_scan = sta.sta.scan_method;
+            apply_sta_fast_hint(&sta);
+            if (sta.sta.channel != prev_ch || sta.sta.bssid_set != prev_bssid ||
+                sta.sta.scan_method != prev_scan) {
+                (void)esp_wifi_set_config(WIFI_IF_STA, &sta);
+            }
+        }
+        ESP_LOGI(TAG, "station connecting now (fast=%d ch=%u)", s_fast_valid ? 1 : 0, (unsigned)s_fast_channel);
         esp_err_t err = esp_wifi_connect();
         if (err != ESP_OK) ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(err));
         if (err != ESP_OK) {
@@ -796,6 +843,8 @@ esp_err_t air_network_configure_wifi(const air_config_t *config)
         return err;
     }
     memset(&s_pending_wifi, 0, sizeof(s_pending_wifi));
+    s_fast_valid = false;
+    s_fast_channel = 0;
     memcpy(s_pending_wifi.sta.ssid, config->wifi_ssid, strlen(config->wifi_ssid));
     memcpy(s_pending_wifi.sta.password, config->wifi_password, strlen(config->wifi_password));
     s_pending_wifi.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
