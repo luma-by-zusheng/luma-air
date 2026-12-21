@@ -2753,6 +2753,10 @@ static esp_err_t mijia_targets_post(httpd_req_t *req)
     esp_err_t err = air_mijia_search_targets(term, page, force, &body);
     if (err != ESP_OK || !body) {
         if (body) cJSON_free(body);
+        if (err == ESP_ERR_NO_MEM) {
+            return ha_json_error(req, "503 Service Unavailable",
+                                 "当前可用内存不足（或单页数据超限），请确认已关闭蓝牙状态上报后重试");
+        }
         return ha_json_error(req, "502 Bad Gateway", "无法读取米家设备或场景，请检查网络或点击刷新重试");
     }
     no_cache(req);

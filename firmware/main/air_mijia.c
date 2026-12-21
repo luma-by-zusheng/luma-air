@@ -37,6 +37,12 @@
 #define MIJIA_TARGET_TTL_MS     300000
 #define MIJIA_DEV_PAGE_LIMIT    8
 #define MIJIA_DEV_MAX_PAGES     12
+/* Target search needs a TLS handshake plus scene/device page responses. With
+ * BLE telemetry on, the largest free block was observed at <= 40 KB and the
+ * first HTTPS request failed. With BLE telemetry off it was 47 KB on AA0
+ * right after a successful search (and >= 65 KB on A190), so a 44 KB gate
+ * blocks the BLE-on case while leaving normal BLE-off searches passing. */
+#define MIJIA_SEARCH_MIN_LARGEST (44u * 1024u)
 
 static const char *TAG = "air_mijia";
 
@@ -108,6 +114,10 @@ static mijia_target_t *s_targets;
 static unsigned s_target_cap;
 static unsigned s_target_count;
 static uint32_t s_target_fetched_ms;
+/* Result of the last mijia_api_post_raw_locked() call. Callers read it while
+ * holding s_http_lock so memory/page-limit failures stay distinct from
+ * network/auth failures without changing every API call's signature. */
+static esp_err_t s_api_last_err = ESP_ERR_INVALID_STATE;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -602,6 +612,7 @@ static bool refresh_token_http_locked(void)
 static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
                                        size_t max_resp_cap, bool allow_refresh)
 {
+    s_api_last_err = ESP_FAIL;
     if (s_clock_offset_ms == 0 && time(NULL) < 1704067200) {
         /* Only sync clock via serviceLogin if SNTP has not synced system time yet. */
         refresh_token_http_locked();
@@ -626,7 +637,10 @@ static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
 
         size_t form_cap = strlen(json_data) * 4 + 512;
         char *form = calloc(1, form_cap);
-        if (!form) return NULL;
+        if (!form) {
+            s_api_last_err = ESP_ERR_NO_MEM;
+            return NULL;
+        }
         if (!air_mijia_build_enc_form(uri, ssec, nonce, json_data, form, form_cap)) {
             free(form);
             return NULL;
@@ -642,6 +656,17 @@ static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
                                        MIJIA_HTTP_TIMEOUT_MS, &status);
         free(form);
 
+        /* Memory exhaustion or a >24 KB page body cannot be fixed by a token
+         * refresh; retrying only burns another TLS handshake and hides the
+         * real failure from the caller. */
+        if (err == ESP_ERR_NO_MEM) {
+            s_api_last_err = ESP_ERR_NO_MEM;
+            free(raw);
+            ESP_LOGW(TAG, "api memory/page overflow uri=%s status=%d; skip token refresh",
+                     uri, status);
+            return NULL;
+        }
+
         if (err == ESP_OK && status == 200 && raw && raw[0]) {
             bool dec_ok = true;
             if (raw[0] != '{') {
@@ -655,7 +680,10 @@ static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
             if (dec_ok && raw[0] == '{') {
                 const char *cp = strstr(raw, "\"code\":");
                 int code_val = cp ? atoi(cp + 7) : -999;
-                if (code_val == 0) return raw;
+                if (code_val == 0) {
+                    s_api_last_err = ESP_OK;
+                    return raw;
+                }
                 ESP_LOGW(TAG, "api uri=%s returned code=%d head=%.96s", uri, code_val, raw);
             }
             free(raw);
@@ -1621,9 +1649,21 @@ static esp_err_t refresh_target_cache(void)
     s_targets = NULL;
     s_target_cap = 0;
     s_target_count = 0;
+    s_target_fetched_ms = 0;
     xSemaphoreGive(s_lock);
 
     xSemaphoreTake(s_http_lock, portMAX_DELAY);
+    /* Fail before the first TLS handshake when contiguous heap is already too
+     * small (typically BLE telemetry on). This keeps a low-memory condition
+     * distinguishable from network/auth failures at the HTTP API. */
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (largest < MIJIA_SEARCH_MIN_LARGEST) {
+        xSemaphoreGive(s_http_lock);
+        ESP_LOGW(TAG, "target search blocked: largest=%lu < %u heap=%lu",
+                 (unsigned long)largest, (unsigned)MIJIA_SEARCH_MIN_LARGEST,
+                 (unsigned long)esp_get_free_heap_size());
+        return ESP_ERR_NO_MEM;
+    }
     if (!s_cfg.home_id[0]) fetch_primary_home_locked();
 
     char home_id[32];
@@ -1640,6 +1680,7 @@ static esp_err_t refresh_target_cache(void)
     mijia_target_t *fresh = NULL;
     unsigned fresh_cap = 0, count = 0;
     bool any_ok = false;
+    esp_err_t devices_err = ESP_OK;
 
     /* 1) Manual scenes (zero-cJSON scan) */
     char req[288];
@@ -1666,7 +1707,12 @@ static esp_err_t refresh_target_cache(void)
                  (long long)home_uid, strtoll(home_id, NULL, 10),
                  MIJIA_DEV_PAGE_LIMIT, start_did);
         char *dev_raw = mijia_api_post_raw_locked("/home/home_device_list", req, 24576, true);
-        if (!dev_raw) break;
+        if (!dev_raw) {
+            devices_err = (s_api_last_err == ESP_ERR_NO_MEM) ? ESP_ERR_NO_MEM : ESP_FAIL;
+            ESP_LOGW(TAG, "device list page %u failed: %s (scenes=%u devices=%u)",
+                     page, esp_err_to_name(devices_err), scene_count, count - scene_count);
+            break;
+        }
         any_ok = true;
         bool has_more = false;
         char next_did[48] = {0};
@@ -1678,6 +1724,17 @@ static esp_err_t refresh_target_cache(void)
     }
 
     xSemaphoreGive(s_http_lock);
+    if (devices_err != ESP_OK) {
+        /* Never publish a scene-only/partial cache as a successful result after
+         * the device list failed; the API must surface the failure instead of
+         * letting the UI claim there are no controllable devices. */
+        free(fresh);
+        ESP_LOGW(TAG, "target cache refresh failed: device list err=%s scenes=%u devices=%u heap=%lu largest=%lu",
+                 esp_err_to_name(devices_err), scene_count, count - scene_count,
+                 (unsigned long)esp_get_free_heap_size(),
+                 (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        return devices_err;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_targets = fresh;
     s_target_cap = fresh_cap;
