@@ -35,9 +35,12 @@ esptool --chip esp32c3 -p COMx -b 460800 --before usb_reset --after hard_reset \
 ```bash
 esptool --chip esp32c3 -p COMx -b 460800 --before usb_reset --after hard_reset \
   write_flash --flash_mode dio --flash_size 4MB --flash_freq 80m \
+  0x8000 partition-table.bin \
   0x10000 ota_data_initial.bin \
   0x20000 luma_air.bin
 ```
+
+> **说明**：写入 `0x8000 partition-table.bin` 会同步更新分区表（例如启用末尾 `airlog` 128 KB 独立日志分区），**不会修改或擦除 `0x9000` NVS 分区**，原有 Wi-Fi、米家登录、HA 令牌与电池历史数据全部保留。
 
 > **提示**：macOS / Linux 下将 `COMx` 替换为 `/dev/cu.usbmodem*` 或 `/dev/ttyACM*`。
 

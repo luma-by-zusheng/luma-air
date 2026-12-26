@@ -4,7 +4,7 @@
 typedef struct {
     uint32_t generation, overlay_started, overlay_until, pending_started, hold_started;
     int overlay;
-    bool pending, hold, setup, overlay_active;
+    bool pending, hold, setup, discovery, overlay_active;
 } air_led_feedback_t;
 
 static inline uint32_t air_led_feedback_begin(air_led_feedback_t *s, uint32_t now)
@@ -35,7 +35,6 @@ static inline bool air_led_feedback_finish(air_led_feedback_t *s, uint32_t id, i
 }
 static inline int air_led_feedback_mode(air_led_feedback_t *s, uint32_t now, uint32_t *elapsed)
 {
-    if (s->hold) { *elapsed = now - s->hold_started; return AIR_LED_HOLD; }
     if (s->overlay_active && (int32_t)(s->overlay_until - now) > 0) {
         *elapsed = now - s->overlay_started;
         return s->overlay;
@@ -52,7 +51,7 @@ static inline int air_led_feedback_mode(air_led_feedback_t *s, uint32_t now, uin
             *elapsed = 0;
             return AIR_LED_UNCERTAIN;
         }
-        if (age >= 350u) { *elapsed = age - 350u; return AIR_LED_PENDING; }
+        if (age >= 500u) { *elapsed = age - 500u; return AIR_LED_PENDING; }
         *elapsed = 0;
         return AIR_LED_OFF;
     }

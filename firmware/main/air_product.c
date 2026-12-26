@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include "air_diag.h"
 #include "air_product.h"
 #if CONFIG_LUMA_WIFI_PRODUCT
 #include <stdatomic.h>
@@ -48,6 +49,7 @@ esp_err_t air_product_resume_factory_reset(void)
         err = erase_user_namespace(user_namespaces[i]);
         if (err != ESP_OK) return err;
     }
+    (void)air_diag_erase_all();
     memset(s_token, 0, sizeof(s_token));
     setup_complete = false;
     atomic_store(&s_pair_until_ms, 0);

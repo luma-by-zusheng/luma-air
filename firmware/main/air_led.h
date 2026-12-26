@@ -156,6 +156,8 @@ typedef struct {
        the bound lamp kept that die too. */
     int mode, red_mode, task_state;
     bool sleeping, power_locked;
+    uint32_t event_seq;
+    int event_mode;
 } air_led_runtime_t;
 void air_led_runtime(air_led_runtime_t *out);
 /* Diagnostic: the first lit frame colour of a mode's EFFECTIVE curve
@@ -177,6 +179,7 @@ bool air_led_show_battery_level(void);
 bool air_led_battery_query(int key, int gesture);
 void air_led_hold(bool active);
 void air_led_set_setup(bool active);
+void air_led_set_discovery(bool active);
 void air_led_setup_result(bool success);
 /* Wi-Fi radio state: 0 nothing to show (BLE mode, no SSID, AP setup), 1 managed
    but down (booting, reconnecting), 2 connected. State 1 drives offline_mode. */

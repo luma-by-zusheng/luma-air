@@ -39,9 +39,9 @@ static inline air_batt_level_t air_batt_protection_step(air_batt_protection_t *p
         if ((percent >= 0 && percent <= 5) || mv <= AIR_BATT_CRITICAL_MV) {
             next = AIR_BATT_LEVEL_CRITICAL;
         } else if (next == AIR_BATT_LEVEL_NORMAL &&
-                   ((percent >= 0 && percent <= 15) || filtered_mv <= 3710)) {
+                   ((percent >= 0 && percent <= 20) || filtered_mv <= 3730)) {
             next = AIR_BATT_LEVEL_LOW;
-        } else if (next == AIR_BATT_LEVEL_LOW && percent >= 22 && filtered_mv > 3730) {
+        } else if (next == AIR_BATT_LEVEL_LOW && percent >= 26 && filtered_mv > 3760) {
             next = AIR_BATT_LEVEL_NORMAL;
         }
     }

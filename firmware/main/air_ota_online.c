@@ -35,8 +35,9 @@ static air_ota_online_status_t s_status = {
     .progress = 0,
 };
 
-static void status_set(const char *state, uint8_t progress, uint32_t downloaded,
-                       uint32_t total, const char *target_version, const char *error)
+static void status_set_usb(const char *state, uint8_t progress, uint32_t downloaded,
+                           uint32_t total, const char *target_version, const char *error,
+                           bool requires_usb, const char *usb_reason, const char *usb_url)
 {
     if (!s_lock) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -50,7 +51,27 @@ static void status_set(const char *state, uint8_t progress, uint32_t downloaded,
     if (error)
         snprintf(s_status.error, sizeof(s_status.error), "%.*s",
                  (int)(sizeof(s_status.error) - 1), error);
+    s_status.requires_usb = requires_usb;
+    if (usb_reason)
+        snprintf(s_status.usb_reason, sizeof(s_status.usb_reason), "%.*s",
+                 (int)(sizeof(s_status.usb_reason) - 1), usb_reason);
+    if (usb_url)
+        snprintf(s_status.usb_url, sizeof(s_status.usb_url), "%.*s",
+                 (int)(sizeof(s_status.usb_url) - 1), usb_url);
     xSemaphoreGive(s_lock);
+}
+
+static void status_set(const char *state, uint8_t progress, uint32_t downloaded,
+                       uint32_t total, const char *target_version, const char *error)
+{
+    status_set_usb(state, progress, downloaded, total, target_version, error, false, "", "");
+}
+
+uint8_t air_ota_partition_schema(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "airlog") != NULL
+               ? AIR_PARTITION_SCHEMA_VERSION
+               : 1u;
 }
 
 void air_ota_online_init(void)
@@ -246,7 +267,7 @@ static esp_err_t fetch_and_validate_manifest(air_ota_check_result_t *out)
 
     const cJSON *size_item = cJSON_GetObjectItemCaseSensitive(root, "size");
     if (cJSON_IsNumber(size_item) && size_item->valuedouble > 256 &&
-        size_item->valuedouble <= 2097152) {
+        size_item->valuedouble <= 4194304) {
         out->size = (uint32_t)size_item->valuedouble;
     }
     const cJSON *notes_item = cJSON_GetObjectItemCaseSensitive(root, "notes");
@@ -258,7 +279,40 @@ static esp_err_t fetch_and_validate_manifest(air_ota_check_result_t *out)
         memcpy(out->notes, notes_item->valuestring, len);
         out->notes[len] = '\0';
     }
+    bool manifest_usb = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "requires_usb"));
+    const cJSON *min_schema = cJSON_GetObjectItemCaseSensitive(root, "min_partition_schema");
+    if (cJSON_IsNumber(min_schema) && min_schema->valuedouble > (double)air_ota_partition_schema()) {
+        manifest_usb = true;
+    }
+    const cJSON *req_parts = cJSON_GetObjectItemCaseSensitive(root, "required_partitions");
+    if (cJSON_IsArray(req_parts)) {
+        const cJSON *part_item = NULL;
+        cJSON_ArrayForEach(part_item, req_parts) {
+            if (cJSON_IsString(part_item) && part_item->valuestring && part_item->valuestring[0]) {
+                if (!esp_partition_find_first(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY,
+                                              part_item->valuestring)) {
+                    manifest_usb = true;
+                    break;
+                }
+            }
+        }
+    }
+    char custom_reason[160] = {0};
+    (void)json_copy_str(root, "usb_reason", custom_reason, sizeof(custom_reason));
+    (void)json_copy_str(root, "usb_url", out->usb_url, sizeof(out->usb_url));
     cJSON_Delete(root);
+
+    const esp_partition_t *next_slot = esp_ota_get_next_update_partition(NULL);
+    if (manifest_usb) {
+        out->requires_usb = true;
+        snprintf(out->usb_reason, sizeof(out->usb_reason), "%s",
+                 custom_reason[0] ? custom_reason :
+                 "当前更新包含分区表或底层结构变更，无法通过 Wi-Fi OTA 完整刷入，请连接 USB 并下载最新固件刷入");
+    } else if (!next_slot || (out->size && out->size > next_slot->size)) {
+        out->requires_usb = true;
+        snprintf(out->usb_reason, sizeof(out->usb_reason), "%s",
+                 "新版本固件体积超出 Wi-Fi OTA 分区容量或缺少可用槽位，请连接 USB 并下载最新固件刷入");
+    }
 
     for (size_t i = 0; i < 64; ++i) out->sha256[i] = (char)tolower((unsigned char)out->sha256[i]);
     out->ok = true;
@@ -313,16 +367,29 @@ static void online_ota_task(void *arg)
         return;
     }
 
+    if (manifest.requires_usb) {
+        const char *reason = manifest.usb_reason[0] ? manifest.usb_reason :
+            "当前更新无法通过 Wi-Fi OTA 完整刷入，请连接 USB 并下载最新固件刷入";
+        status_set_usb("error", 0, 0, manifest.size, manifest.latest_version,
+                       reason, true, reason, manifest.usb_url);
+        air_network_work_end();
+        atomic_store(&s_busy, false);
+        vTaskDelete(NULL);
+        return;
+    }
+
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
     if (!next) {
-        status_set("error", 0, 0, 0, manifest.latest_version, "没有可用的备用固件槽位");
+        const char *reason = "没有可用的备用固件槽位，请连接 USB 并下载最新固件刷入";
+        status_set_usb("error", 0, 0, 0, manifest.latest_version, reason, true, reason, manifest.usb_url);
         air_network_work_end();
         atomic_store(&s_busy, false);
         vTaskDelete(NULL);
         return;
     }
     if (manifest.size && manifest.size > next->size) {
-        status_set("error", 0, 0, manifest.size, manifest.latest_version, "线上固件体积超出分区容量");
+        const char *reason = "线上固件体积超出 Wi-Fi OTA 分区容量，请连接 USB 并下载最新固件刷入";
+        status_set_usb("error", 0, 0, manifest.size, manifest.latest_version, reason, true, reason, manifest.usb_url);
         air_network_work_end();
         atomic_store(&s_busy, false);
         vTaskDelete(NULL);
@@ -504,7 +571,8 @@ esp_err_t air_ota_online_start(char *err_out, size_t err_cap)
         return ESP_ERR_INVALID_STATE;
     }
     if (!esp_ota_get_next_update_partition(NULL)) {
-        if (err_out && err_cap) snprintf(err_out, err_cap, "没有可用的备用槽位");
+        if (err_out && err_cap)
+            snprintf(err_out, err_cap, "没有可用的备用槽位，请连接 USB 并下载最新固件刷入");
         return ESP_ERR_INVALID_STATE;
     }
     if (atomic_exchange(&s_busy, true)) {

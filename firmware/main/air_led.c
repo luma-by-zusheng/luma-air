@@ -19,7 +19,7 @@
 #include "nvs.h"
 
 #define LED_FRAME_MS 25
-#define LED_CONFIG_VERSION 14
+#define LED_CONFIG_VERSION 15
 #define PLAY_CAP_MS 60000u
 
 static const char *TAG = "air_led";
@@ -151,9 +151,10 @@ static void defaults(void)
 {
     s_config = (air_led_config_t){
         .version = LED_CONFIG_VERSION,
-        /* Factory radio signatures: short green pulses leave long dark
-           windows in which the LED PM lock can be released. */
-        .idle_mode = AIR_LED_GREEN_BLINK,
+        /* Factory default: silent standby (no idle heartbeat), battery query
+           bound to Key 3 long press, 3-layer Light Language (Red=power/error,
+           Yellow-Green=scene control, Dual-Color=discovery/setup). */
+        .idle_mode = AIR_LED_OFF,
         .press_mode = AIR_LED_MODE_INHERIT,
         .success_mode = AIR_LED_MODE_INHERIT,
         .failure_mode = AIR_LED_MODE_INHERIT,
@@ -181,10 +182,9 @@ static void defaults(void)
         .batt_full_mode = AIR_LED_RED_QUAD,
         .batt_75_mode = AIR_LED_RED_TRIPLE,
         .batt_50_mode = AIR_LED_RED_DOUBLE,
-        .batt_display_gesture = 0,
+        .batt_display_gesture = 6,
     };
     follow_all_bindings(&s_config);
-    s_config.ble_idle_mode = AIR_LED_GREEN_DOUBLE;
 }
 
 bool air_led_valid_charge_mode(int mode)
@@ -412,6 +412,8 @@ static void led_task(void *unused)
 {
     (void)unused;
     bool power_locked = false;
+    int last_event_mode = AIR_LED_OFF;
+    uint32_t last_event_origin_ms = 0;
     for (;;) {
         air_led_config_t config;
         uint8_t manual[2];
@@ -428,8 +430,15 @@ static void led_task(void *unused)
         memcpy(manual, s_manual, sizeof(manual));
         int mode = air_led_feedback_mode(&s_feedback, now, &elapsed);
         bool quiescent = mode < 0;
-        bool gauge = s_gauge && !s_preview && !s_manual_preview &&
+        bool gauge_wait = false;
+        bool use_discovery = false;
+        uint32_t gauge_wait_ms = UINT32_MAX;
+        bool gauge_due = s_gauge && !s_preview && !s_manual_preview &&
             (int32_t)(now - s_overlay_started) >= 0 && (int32_t)(s_overlay_until - now) > 0;
+        if (s_gauge && !s_preview && !s_manual_preview && (int32_t)(now - s_overlay_started) < 0) {
+            gauge_wait = true;
+            gauge_wait_ms = s_overlay_started - now;
+        }
         bool preview = (s_preview || s_manual_preview) && (int32_t)(s_overlay_until - now) > 0;
         if (preview && !s_feedback.hold) {
             mode = s_overlay;
@@ -437,15 +446,23 @@ static void led_task(void *unused)
             manual_mode = s_manual_preview;
             if (!manual_mode) config = s_preview_config;
             if (!manual_mode && air_led_mode_decorative(mode)) brightness = config.idle_brightness;
-        } else if (gauge && !s_feedback.hold && !s_feedback.overlay_active) {
-            /* An explicit query plays one complete battery tier cycle. */
+        } else if (gauge_due && !s_feedback.hold && !s_feedback.overlay_active) {
+            /* An explicit query (or post-action <=20% reminder) plays one full battery tier cycle. */
             mode = s_overlay;
             elapsed = now - s_overlay_started;
         } else {
-            s_gauge = gauge;
+            s_gauge = gauge_due || gauge_wait;
             if (!preview) s_preview = s_manual_preview = false;
             bool from_feedback = !quiescent;
-            if (mode < 0) {
+            if (mode < 0 && s_feedback.discovery) {
+                /* Temporary BLE Quick Discovery: dual-color double-blink with long dark rest. */
+                use_discovery = true;
+                elapsed = now;
+                mode = AIR_LED_ALTERNATE;
+                from_feedback = false;
+                quiescent = true;
+                brightness = 100;
+            } else if (mode < 0) {
                 idle_remaining = air_idle_remaining(&s_idle, now, config.idle_timeout_s * 1000u);
                 brightness = config.idle_brightness;
                 mode = config.entity_id[0] && s_entity_state >= 0
@@ -504,23 +521,23 @@ static void led_task(void *unused)
                    could not put out - so the factory default is a red triple
                    flash: unmistakable, short enough to stay one-shot, and
                    rebindable like any other hook. */
-                case AIR_LED_FAILED: mode = resolve_hook(config.failure_mode, AIR_LED_RED_TRIPLE); break;
+                case AIR_LED_FAILED: mode = resolve_hook(config.failure_mode, AIR_LED_FAILED); break;
                 case AIR_LED_PENDING: mode = resolve_hook(config.pending_mode, semantic); break;
                 default: break;
             }
             /* The minimal profile still shows warnings about the device's own
                state, including a low battery. */
-            if (config.profile == 2 && semantic != AIR_LED_TAP && semantic != AIR_LED_FAILED &&
+            if (!use_discovery && config.profile == 2 && semantic != AIR_LED_TAP && semantic != AIR_LED_FAILED &&
                 semantic != AIR_LED_UNCERTAIN && semantic != AIR_LED_HOLD &&
                 semantic != AIR_LED_WARNING) mode = AIR_LED_OFF;
             if (config.profile == 1 && semantic == AIR_LED_SETUP) mode = AIR_LED_OFF;
         }
         const air_led_pattern_t *pattern;
         uint32_t notice_elapsed = now - s_batt_notice_started;
-        if (s_batt_level == AIR_BATT_LEVEL_CRITICAL ||
-            (s_batt_level == AIR_BATT_LEVEL_LOW &&
-             ((quiescent && !preview && !gauge) ||
-              notice_elapsed % AIR_BATT_LOW_NOTICE_PERIOD_MS < AIR_BATT_CRITICAL_NOTICE_MS))) {
+        /* Background periodic low-battery flashing is removed so low battery
+           still enters Deep Sleep. Only critical (<=5%) overrides the lamp;
+           <=20% appends a single battery-tier flash after a user action. */
+        if (s_batt_level == AIR_BATT_LEVEL_CRITICAL) {
             mode = air_led_battery_notice(s_batt_level, &scratch);
             pattern = &scratch;
             elapsed = notice_elapsed;
@@ -534,7 +551,11 @@ static void led_task(void *unused)
             idle_remaining = UINT32_MAX;
             charge_red = -1;
             quiescent = true;
-            manual_mode = preview = gauge = false;
+            manual_mode = preview = gauge_due = false;
+            use_discovery = false;
+        } else if (use_discovery) {
+            pattern = air_led_discovery_pattern();
+            config.profile = 0;
         } else {
             pattern = resolve_pattern(mode, &scratch);
         }
@@ -555,7 +576,7 @@ static void led_task(void *unused)
             esp_pm_lock_release(s_pm_lock); power_locked = false;
         }
         uint32_t wait = LED_FRAME_MS;
-        if (quiescent && !preview && !gauge && !manual_mode) {
+        if (quiescent && !preview && !gauge_due && !manual_mode) {
             wait = air_led_pattern_wait(pattern, elapsed, LED_FRAME_MS);
             /* Both dies have to reach their next keyframe, so the sooner of the
                two deadlines is the one that wakes the task. */
@@ -566,7 +587,8 @@ static void led_task(void *unused)
                 if (red_wait < wait) wait = red_wait;
             }
         }
-        if (quiescent && mode != AIR_LED_OFF && idle_remaining && idle_remaining != UINT32_MAX) {
+        if (gauge_wait && gauge_wait_ms < wait) wait = gauge_wait_ms;
+        if (quiescent && !use_discovery && mode != AIR_LED_OFF && idle_remaining && idle_remaining != UINT32_MAX) {
             if (idle_remaining < wait) wait = idle_remaining;
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -578,6 +600,19 @@ static void led_task(void *unused)
         s_runtime.red_mode = charge_red;
         s_runtime.sleeping = s_sleeping;
         s_runtime.power_locked = power_locked;
+        uint32_t origin_ms = now - elapsed;
+        if (mode != AIR_LED_OFF) {
+            int32_t origin_diff = (int32_t)(origin_ms - last_event_origin_ms);
+            bool origin_changed = origin_diff > 120 || origin_diff < -120;
+            if (mode != last_event_mode || origin_changed) {
+                ++s_runtime.event_seq;
+                s_runtime.event_mode = mode;
+                last_event_mode = mode;
+                last_event_origin_ms = origin_ms;
+            }
+        } else {
+            last_event_mode = AIR_LED_OFF;
+        }
         if (s_pwm_levels[0] || s_pwm_levels[1]) {
             ++s_runtime.lit_frames;
             s_runtime.last_lit_ms = now;
@@ -763,6 +798,16 @@ esp_err_t air_led_start(air_batt_level_t initial_battery_level)
                 if (stored.ble_idle_mode == AIR_LED_MODE_FOLLOW)
                     stored.ble_idle_mode = AIR_LED_GREEN_DOUBLE;
             }
+            if (stored.version < 15) {
+                /* Default v15 Light Language: silent idle, Key 3 long press
+                   queries battery level. Preserve custom non-default choices. */
+                if (stored.idle_mode == AIR_LED_GREEN_BLINK)
+                    stored.idle_mode = AIR_LED_OFF;
+                if (stored.ble_idle_mode == AIR_LED_GREEN_DOUBLE)
+                    stored.ble_idle_mode = AIR_LED_MODE_FOLLOW;
+                if (stored.batt_display_gesture == 0)
+                    stored.batt_display_gesture = 6;
+            }
             if (stored.version == 1) {
                 stored.profile = 0;
                 stored.red_channel = stored.red_channel > 1 ? 0 : stored.red_channel;
@@ -927,9 +972,27 @@ void air_led_finish(uint32_t id, air_led_result_t result)
     static const int modes[] = {AIR_LED_SENT, AIR_LED_CONFIRMED, AIR_LED_UNCERTAIN, AIR_LED_FAILED};
     if (!s_lock || (unsigned)result >= sizeof(modes) / sizeof(modes[0])) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    air_led_feedback_finish(&s_feedback, id, modes[result], now_ms());
-    /* The battery level is NOT shown automatically: it plays once when the
-       user performs the configured query gesture (air_led_show_battery_level). */
+    uint32_t now = now_ms();
+    bool finished = air_led_feedback_finish(&s_feedback, id, modes[result], now);
+    /* No background periodic low-battery flash (would block Deep Sleep).
+       When discharging at <= 20%, append a single battery-tier flash right
+       after the action feedback finishes. */
+    if (finished && s_batt_level == AIR_BATT_LEVEL_LOW &&
+        s_charge_state == AIR_LED_CHARGE_IDLE && s_batt_percent >= 0) {
+        uint8_t selected = s_batt_percent < 25
+            ? bound_mode(s_config.batt_low_mode, s_config.ble_batt_low_mode)
+            : s_batt_percent < 50 ? bound_mode(s_config.batt_50_mode, s_config.ble_batt_50_mode)
+            : s_batt_percent < 75 ? bound_mode(s_config.batt_75_mode, s_config.ble_batt_75_mode)
+            : bound_mode(s_config.batt_full_mode, s_config.ble_batt_full_mode);
+        int tier = air_led_battery_gauge_mode(s_batt_percent, selected);
+        if (tier >= 0 && air_led_mode_valid(tier)) {
+            s_overlay = (air_led_mode_t)tier;
+            s_overlay_started = s_feedback.overlay_until + 180u;
+            s_overlay_until = s_overlay_started + air_led_mode_duration(tier);
+            s_preview = s_manual_preview = false;
+            s_gauge = true;
+        }
+    }
     xSemaphoreGive(s_lock);
     if (s_led_task) xTaskNotifyGive(s_led_task);
 }
@@ -978,18 +1041,8 @@ bool air_led_battery_query(int key, int gesture)
 }
 void air_led_hold(bool active)
 {
-    if (!s_lock) return;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (active && !s_feedback.hold) {
-        air_idle_reset(&s_idle, now_ms());
-        air_led_feedback_begin(&s_feedback, now_ms());
-        s_feedback.hold_started = now_ms();
-        s_preview = s_manual_preview = false;
-        s_gauge = false;
-    }
-    s_feedback.hold = active;
-    xSemaphoreGive(s_lock);
-    if (s_led_task) xTaskNotifyGive(s_led_task);
+    /* Hold progress glow intentionally disabled for cleaner 3-layer Light Language. */
+    (void)active;
 }
 void air_led_set_setup(bool active)
 {
@@ -999,6 +1052,16 @@ void air_led_set_setup(bool active)
     s_feedback.setup = active;
     xSemaphoreGive(s_lock);
     if (changed) ESP_LOGI(TAG, "setup LED %s", active ? "active" : "cleared");
+    if (changed && s_led_task) xTaskNotifyGive(s_led_task);
+}
+void air_led_set_discovery(bool active)
+{
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool changed = s_feedback.discovery != active;
+    s_feedback.discovery = active;
+    xSemaphoreGive(s_lock);
+    if (changed) ESP_LOGI(TAG, "discovery LED %s", active ? "active" : "cleared");
     if (changed && s_led_task) xTaskNotifyGive(s_led_task);
 }
 void air_led_setup_result(bool success)

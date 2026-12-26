@@ -25,6 +25,10 @@ static const char *TAG = "air_battery";
    to make up for IR drop under load. 0 keeps the terminal voltage as measured;
    the OCV curve already under-reads under load, which is the safe direction. */
 #define AIR_BATT_LOAD_COMP_MV 0
+/* Modest IR-sag compensation while Wi-Fi radio is actively ON (~20-25 mV on
+   the 400 mAh LiPo under bursty TX/RX). Applied only to displayed OCV lookup,
+   never to raw low-voltage safety thresholds or charging state. */
+#define AIR_BATT_RADIO_LOAD_COMP_MV 22
 /* Divider trim in parts per million. 1000000 is exactly 1M/1M as drawn; the
    1% resistor tolerance alone is 10000 ppm. */
 #define AIR_BATT_DIVIDER_TRIM_PPM 1000000
@@ -322,6 +326,117 @@ bool air_battery_external_power(void)
            gpio_get_level(AIR_GPIO_CHG_STDBY_N) == 0;
 }
 
+bool air_battery_fast_external_power(void)
+{
+    gpio_config_t status = {
+        .pin_bit_mask = (1ULL << AIR_GPIO_CHG_CHRG_N) | (1ULL << AIR_GPIO_CHG_STDBY_N),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&status);
+    vTaskDelay(pdMS_TO_TICKS(5));
+    return air_battery_external_power();
+}
+
+bool air_battery_quick_sample_mv(int *out_mv)
+{
+    if (!out_mv) return false;
+    *out_mv = -1;
+    if (s_adc) {
+        int raw = -1;
+        return sample_adc(&raw, out_mv) && *out_mv > 0;
+    }
+    adc_unit_t unit;
+    adc_channel_t channel;
+    if (adc_oneshot_io_to_channel(AIR_GPIO_BATT_ADC, &unit, &channel) != ESP_OK || unit != ADC_UNIT_1)
+        return false;
+    adc_oneshot_unit_handle_t adc = NULL;
+    adc_cali_handle_t cali = NULL;
+    adc_oneshot_unit_init_cfg_t unit_cfg = {.unit_id = unit};
+    if (adc_oneshot_new_unit(&unit_cfg, &adc) != ESP_OK) return false;
+    adc_oneshot_chan_cfg_t chan_cfg = {.bitwidth = ADC_BITWIDTH_DEFAULT, .atten = ADC_ATTEN_DB_12};
+    bool ok = adc_oneshot_config_channel(adc, channel, &chan_cfg) == ESP_OK;
+    if (ok) {
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+        adc_cali_curve_fitting_config_t cal_cfg = {
+            .unit_id = unit, .chan = channel,
+            .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        if (adc_cali_create_scheme_curve_fitting(&cal_cfg, &cali) != ESP_OK) cali = NULL;
+#elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+        adc_cali_line_fitting_config_t cal_cfg = {
+            .unit_id = unit, .chan = channel,
+            .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        if (adc_cali_create_scheme_line_fitting(&cal_cfg, &cali) != ESP_OK) cali = NULL;
+#endif
+        vTaskDelay(pdMS_TO_TICKS(5));
+        int sum = 0;
+        for (int i = 0; i < AIR_BATT_SAMPLES; ++i) {
+            int value = 0;
+            if (adc_oneshot_read(adc, channel, &value) != ESP_OK) { ok = false; break; }
+            sum += value;
+        }
+        int pin_mv = 0;
+        if (ok && cali && adc_cali_raw_to_voltage(cali, sum / AIR_BATT_SAMPLES, &pin_mv) == ESP_OK) {
+            int64_t upper = AIR_BATT_DIVIDER_UPPER_OHM + AIR_BATT_DIVIDER_LOWER_OHM;
+            *out_mv = (int)((int64_t)pin_mv * upper * AIR_BATT_DIVIDER_TRIM_PPM /
+                            ((int64_t)AIR_BATT_DIVIDER_LOWER_OHM * 1000000));
+            ok = *out_mv > 0;
+        } else {
+            ok = false;
+        }
+    }
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+    if (cali) adc_cali_delete_scheme_curve_fitting(cali);
+#elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+    if (cali) adc_cali_delete_scheme_line_fitting(cali);
+#endif
+    adc_oneshot_del_unit(adc);
+    return ok;
+}
+
+void air_battery_record_deep_sleep(uint32_t elapsed_min, int last_mv, int last_soc)
+{
+    if (!s_started) return;
+    uint32_t trend_now = uptime_minute();
+    portENTER_CRITICAL(&s_lock);
+    if (elapsed_min > 0) {
+        s_history.discharge_minutes += elapsed_min;
+        s_trend.base_minute += elapsed_min;
+        if (s_trend.saved_epoch_minute != 0) s_trend.saved_epoch_minute += elapsed_min;
+        s_history_dirty = true;
+    }
+    if (last_mv >= AIR_BATT_PRESENT_MV && last_soc >= 0 && last_soc <= 100) {
+        if (s_status.mv_smooth < 0) s_status.mv_smooth = last_mv;
+        if (s_status.mv < 0) s_status.mv = last_mv;
+        if (s_status.percent < 0) s_status.percent = last_soc;
+        if (s_status.state == AIR_BATT_STATE_UNAVAILABLE) s_status.state = AIR_BATT_STATE_DISCHARGING;
+        air_batt_trend_append(&s_trend, trend_now, (uint8_t)last_soc, AIR_BATT_STATE_DISCHARGING);
+        s_history_dirty = true;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (s_history_dirty) {
+        history_save();
+        s_saved_ms = now_ms();
+    }
+}
+
+void air_battery_seed_rtc_soc(int saved_soc, int saved_mv, uint8_t saved_state)
+{
+    if (saved_soc >= 0 && saved_soc <= 100 && saved_mv >= 3200 && saved_mv <= 4350 &&
+        (saved_state == AIR_BATT_STATE_DISCHARGING || saved_state == AIR_BATT_STATE_FULL)) {
+        s_soc_checkpoint = (stored_soc_t){
+            .version = AIR_BATT_SOC_VERSION,
+            .mv = (int16_t)saved_mv,
+            .percent = (int8_t)saved_soc,
+            .state = saved_state,
+        };
+        s_soc_restore_pending = true;
+    }
+}
+
 bool air_battery_boot_critical(void)
 {
     /* Qualify a genuinely low cell before the radio can add a load step. */
@@ -408,7 +523,8 @@ void air_battery_poll(bool radio_off)
     bool charging = state == AIR_BATT_STATE_CHARGING || state == AIR_BATT_STATE_FULL;
     int percent = -1;
     if (present) {
-        int ocv_mv = smooth + (charging ? 0 : AIR_BATT_LOAD_COMP_MV);
+        int load_comp = charging ? 0 : (radio_off ? AIR_BATT_LOAD_COMP_MV : AIR_BATT_LOAD_COMP_MV + AIR_BATT_RADIO_LOAD_COMP_MV);
+        int ocv_mv = smooth + load_comp;
         /* Bounded upper-end calibration (>3850 mV only) anchored to this board's
            observed full termination voltage, leaving mid/low voltage raw. */
         int fresh = air_batt_ocv_percent_calibrated(ocv_mv, full_mv);

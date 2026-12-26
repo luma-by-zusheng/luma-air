@@ -1,4 +1,5 @@
 #include "gateway_ota.h"
+#include "air_diag.h"
 #include "air_ota_online.h"
 
 #include <stdatomic.h>
@@ -60,6 +61,9 @@ esp_err_t gateway_ota_get(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "busy", atomic_load(&updating) || air_ota_online_busy());
     cJSON_AddBoolToObject(j, "token_required", false);
     cJSON_AddStringToObject(j, "manifest_url", AIR_OTA_MANIFEST_URL);
+    cJSON_AddNumberToObject(j, "partition_schema", air_ota_partition_schema());
+    cJSON_AddBoolToObject(j, "partition_upgrade_needed", !air_diag_using_partition());
+    cJSON_AddStringToObject(j, "log_storage", air_diag_using_partition() ? "flash" : "nvs");
     cJSON *on = cJSON_AddObjectToObject(j, "online");
     if (on) {
         cJSON_AddStringToObject(on, "state", online.state);
@@ -68,6 +72,9 @@ esp_err_t gateway_ota_get(httpd_req_t *r)
         cJSON_AddNumberToObject(on, "total", online.total);
         cJSON_AddStringToObject(on, "target_version", online.target_version);
         cJSON_AddStringToObject(on, "error", online.error);
+        cJSON_AddBoolToObject(on, "requires_usb", online.requires_usb);
+        cJSON_AddStringToObject(on, "usb_reason", online.usb_reason);
+        cJSON_AddStringToObject(on, "usb_url", online.usb_url);
     }
     char *text = cJSON_PrintUnformatted(j);
     cJSON_Delete(j);
@@ -93,7 +100,8 @@ esp_err_t gateway_ota_post(httpd_req_t *r)
     size_t size = (size_t)r->content_len;
     if (!next || !size || size < 0x10000 || size > next->size) {
         atomic_store(&updating, false);
-        return error_json(r, "413 Payload Too Large", "{\"error\":\"invalid_image_size\"}");
+        return error_json(r, "413 Payload Too Large",
+            "{\"error\":\"当前固件无法通过 Wi-Fi OTA 完整刷入（分区容量或分区表不匹配），请连接 USB 并下载最新固件刷入\",\"requires_usb\":true}");
     }
     uint8_t *chunk = malloc(4096);
     if (!chunk) {
@@ -134,6 +142,10 @@ esp_err_t gateway_ota_post(httpd_req_t *r)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "OTA failure after %u/%u bytes: %s",
                  (unsigned)received, (unsigned)size, esp_err_to_name(err));
+        if (err == ESP_ERR_INVALID_SIZE || err == ESP_ERR_OTA_PARTITION_CONFLICT) {
+            return error_json(r, "400 Bad Request",
+                "{\"error\":\"当前固件无法通过 Wi-Fi OTA 完整刷入（分区容量或分区表不匹配），请连接 USB 并下载最新固件刷入\",\"requires_usb\":true}");
+        }
         return error_json(r, "400 Bad Request", "{\"error\":\"image_rejected_or_transfer_failed\"}");
     }
     ESP_LOGI(TAG, "Verified OTA payload (%u bytes) -> %s; rebooting",

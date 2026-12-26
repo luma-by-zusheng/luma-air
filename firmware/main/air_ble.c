@@ -33,9 +33,10 @@ void ble_store_config_init(void);
 #endif
 
 static const char *TAG = "air_ble";
-typedef struct { bool is_refresh; unsigned key; air_key_gesture_t gesture; uint32_t feedback; air_event_t identity; } key_event_t;
+typedef struct { bool is_refresh; bool is_stop; unsigned key; air_key_gesture_t gesture; uint32_t feedback; air_event_t identity; } key_event_t;
 static QueueHandle_t s_events;
 static SemaphoreHandle_t s_done;
+static SemaphoreHandle_t s_task_exited;
 static atomic_bool s_ready;
 /* Host synchronization is asynchronous. A reset or unsynced host must never
    cause another caller to replace the queues of an existing BLE task. */
@@ -180,6 +181,12 @@ static void event_task(void *unused)
         TickType_t wait_ticks = (ble_gap_adv_active() || !air_ble_ready() ||
             !air_ble_control_advertising_allowed()) ? portMAX_DELAY : pdMS_TO_TICKS(5000);
         if (xQueueReceive(s_events, &event, wait_ticks) != pdTRUE) { status_advertise(false); continue; }
+        if (event.is_stop) {
+            if (ble_gap_adv_active()) ble_gap_adv_stop();
+            if (s_task_exited) xSemaphoreGive(s_task_exited);
+            vTaskDelete(NULL);
+            return;
+        }
         if (event.is_refresh) { status_advertise(true); continue; }
         if (!atomic_load(&s_ready) || !air_event_current(&event.identity)) { atomic_fetch_add(&s_failed, 1); air_led_finish(event.feedback, AIR_LED_RESULT_FAILED); continue; }
         atomic_store(&s_button_active,true);
@@ -228,6 +235,8 @@ esp_err_t air_ble_start(void)
     if (!s_events) goto failed;
     s_done = xSemaphoreCreateBinary();
     if (!s_done) goto failed;
+    s_task_exited = xSemaphoreCreateBinary();
+    if (!s_task_exited) goto failed;
     err = nimble_port_init();
     ESP_LOGI(TAG, "port init=%s heap=%lu largest=%lu", esp_err_to_name(err),
         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
@@ -250,8 +259,37 @@ esp_err_t air_ble_start(void)
 failed:
     if (s_events) { vQueueDelete(s_events); s_events = NULL; }
     if (s_done) { vSemaphoreDelete(s_done); s_done = NULL; }
+    if (s_task_exited) { vSemaphoreDelete(s_task_exited); s_task_exited = NULL; }
     atomic_store(&s_start_state, 0);
     return err;
+}
+
+esp_err_t air_ble_stop(void)
+{
+    if (atomic_load(&s_start_state) != 2) return ESP_OK;
+    atomic_store(&s_ready, false);
+    if (s_events && s_task_exited) {
+        key_event_t stop_ev = {.is_stop = true};
+        if (xQueueSendToFront(s_events, &stop_ev, pdMS_TO_TICKS(200)) == pdTRUE) {
+            (void)xSemaphoreTake(s_task_exited, pdMS_TO_TICKS(1500));
+        }
+    }
+    int rc = nimble_port_stop();
+    if (rc == 0 || rc == BLE_HS_EALREADY) {
+        nimble_port_deinit();
+    } else {
+        ESP_LOGW(TAG, "nimble_port_stop rc=%d", rc);
+    }
+    if (s_events) { vQueueDelete(s_events); s_events = NULL; }
+    if (s_done) { vQueueDelete(s_done); s_done = NULL; }
+    if (s_task_exited) { vSemaphoreDelete(s_task_exited); s_task_exited = NULL; }
+    s_adv_valid = false;
+    atomic_store(&s_button_active, false);
+    atomic_store(&s_start_state, 0);
+    ESP_LOGI(TAG, "BLE stopped cleanly (heap=%lu largest=%lu)",
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    return ESP_OK;
 }
 
 bool air_ble_ready(void) { return atomic_load(&s_ready); }

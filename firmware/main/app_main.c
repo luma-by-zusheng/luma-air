@@ -13,6 +13,7 @@
 #include "lwip/sockets.h"
 
 #include "air_battery.h"
+#include "air_battery_ocv.h"
 #include "air_diag.h"
 #include "air_config.h"
 #include "air_event.h"
@@ -76,12 +77,34 @@
 
 /* Deep-sleep timer boots only check power until this latch is released. */
 static RTC_DATA_ATTR bool s_battery_reserve;
-/* Ultra-low-power (~20 uA) idle Deep Sleep latch when BLE standby is off. */
-static RTC_DATA_ATTR bool s_idle_deep_sleep;
+/* Ultra-low-power (~20 uA) idle Deep Sleep state + hourly battery ring buffer. */
+#define AIR_DEEP_LOG_RTC_MAGIC     0x444C4F47u
+#define AIR_DEEP_LOG_INTERVAL_MIN  60u
+#define AIR_DEEP_LOG_BATCH_MAX     12u
+#define AIR_BATT_LOW_MV            3730
+typedef struct {
+    uint32_t magic;
+    bool active;
+    bool charge_enabled;
+    bool time_uncertain;
+    uint8_t count;
+    uint32_t base_minute;
+    int16_t full_mv;
+    uint32_t total_sleep_min;
+    uint32_t since_sample_min;
+    uint32_t pending_discharge_min;
+    int8_t last_soc;
+    int16_t last_mv;
+    uint8_t last_state;
+    air_diag_point_t samples[AIR_DEEP_LOG_BATCH_MAX];
+} air_deep_rtc_state_t;
+static RTC_DATA_ATTR air_deep_rtc_state_t s_deep_rtc;
 static TaskHandle_t s_main_task;
 static int s_deep_wake_key = -1;
+static int s_deep_wake_held_key = -1;
 #define AIR_IDLE_DEEP_SLEEP_DELAY_MS 120000u
 #define AIR_IDLE_DEEP_SLEEP_USB_CHECK_US 60000000ULL
+#define AIR_TEMP_BLE_WINDOW_US 180000000LL
 
 static inline void wake_main_loop(void)
 {
@@ -103,7 +126,10 @@ static atomic_bool s_mqtt_reconfigure;
 static atomic_bool s_wifi_reconfigure;
 static httpd_handle_t s_web;
 static int64_t s_setup_deadline;
+static int64_t s_temp_ble_deadline;
+static bool s_ble_paused_for_setup;
 static atomic_bool s_reopen_setup;
+static atomic_bool s_temp_ble_request;
 #if CONFIG_LUMA_WIFI_PRODUCT
 /* Key scanner never performs NVS writes, BLE initialization or restart.
  * Each milestone is handed to the slower app task, reset taking priority. */
@@ -222,7 +248,11 @@ static void power_sync(bool can_sleep)
         s_power_active_state = active;
         air_led_set_power_active(active);
     }
-    air_power_plan_t plan = air_power_plan(&config, active, can_sleep);
+    air_batt_status_t batt_now;
+    air_battery_get(&batt_now);
+    bool usb_power = batt_now.usb_present || usb_serial_jtag_is_connected();
+    bool fast_now = active || (usb_power && !suspended);
+    air_power_plan_t plan = air_power_plan(&config, fast_now, can_sleep && !usb_power);
     if (plan.wifi_ps != s_wifi_ps_applied && plan.wifi_ps < AIR_WIFI_PS_COUNT &&
         esp_wifi_set_ps(modes[plan.wifi_ps]) == ESP_OK) s_wifi_ps_applied = plan.wifi_ps;
     if (plan.cpu_min_mhz != s_pm_min_mhz_applied ||
@@ -439,7 +469,6 @@ static void key_scan_task(void *unused)
     bool candidate[3] = {false};
     uint32_t pressed_at[3] = {0};
     uint32_t feedback[3] = {0};
-    bool chord_active = false;
     bool suppress_release[3] = {false};
     uint8_t double_wait[3] = {0}; /* 1 = first tap waiting, 2 = second tap held */
     uint32_t first_release_ms[3] = {0};
@@ -450,8 +479,33 @@ static void key_scan_task(void *unused)
 #if CONFIG_LUMA_WIFI_PRODUCT
     air_product_chord_t product_chord = {0};
 #endif
+    air_mode_gesture_t temp_ble_gesture = {0};
     air_mode_gesture_t setup_gesture = {0};
     air_mode_gesture_t lock_gesture = {0};
+    if (s_deep_wake_held_key >= 0 && s_deep_wake_held_key < 3) {
+        int hk = s_deep_wake_held_key;
+        s_deep_wake_held_key = -1;
+        uint32_t boot_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        uint32_t held_start = boot_ms > 250u ? boot_ms - 250u : 0u;
+        suppress_release[hk] = false;
+        candidate[hk] = true;
+        stable_ticks[hk] = AIR_KEY_DEBOUNCE_TICKS;
+        pressed_at[hk] = held_start;
+        portENTER_CRITICAL(&s_key_lock);
+        s_key_down[hk] = true;
+        ++s_key_count[hk];
+        s_key_last_ms[hk] = held_start;
+        portEXIT_CRITICAL(&s_key_lock);
+        if (hk == 0) {
+            temp_ble_gesture.armed = true;
+            temp_ble_gesture.active = true;
+            temp_ble_gesture.started = held_start;
+        } else if (hk == 1) {
+            setup_gesture.armed = true;
+            setup_gesture.active = true;
+            setup_gesture.started = held_start;
+        }
+    }
     unsigned previous_lock_key = 0;
     s_key_task = xTaskGetCurrentTaskHandle();
     bool interrupts = gpio_install_isr_service(0) == ESP_OK;
@@ -508,9 +562,7 @@ static void key_scan_task(void *unused)
                 suppress_release[0] = suppress_release[2] = true;
                 double_wait[0] = double_wait[2] = 0;
                 if (gesture_key == 0 || gesture_key == 2) gesture_key = -1;
-                if (!chord_active) air_led_hold(true);
-            } else if (chord_active) air_led_hold(false);
-            chord_active = chord;
+            }
 #if CONFIG_LUMA_WIFI_PRODUCT
             air_product_chord_event_t chord_event = air_product_chord_update(
                 &product_chord,s_key_down[0],s_key_down[2],s_key_down[1],scan_ms);
@@ -528,6 +580,18 @@ static void key_scan_task(void *unused)
                                          s_key_down[2], s_key_down[1], scan_ms))
                 atomic_store(&s_radio_request, s_ble_mode ? 1 : 2);
 #endif
+            /* Key 1 3 s hold opens a temporary BLE Quick Discovery window (180 s)
+               so the HarmonyOS app can discover and wake the device without keeping
+               BLE permanently enabled. */
+            if (lock_key != 1 && !air_lock_active() &&
+                air_setup_gesture_update(&temp_ble_gesture, s_key_down[0],
+                                         s_key_down[1] || s_key_down[2], scan_ms)) {
+                suppress_release[0] = true;
+                double_wait[0] = 0;
+                gesture_key = -1;
+                atomic_store(&s_temp_ble_request, true);
+                wake_main_loop();
+            }
             /* Middle key 3 s hold ALWAYS opens Wi-Fi management, regardless of
                BLE mode, sleep state, or lock state. */
             if (lock_key != 2 && air_setup_gesture_update(&setup_gesture, s_key_down[1],
@@ -535,7 +599,6 @@ static void key_scan_task(void *unused)
                 suppress_release[1] = true;
                 double_wait[1] = 0;
                 gesture_key = -1;
-                air_led_hold(true);
                 atomic_store(&s_reopen_setup, true);
                 wake_main_loop();
             }
@@ -794,21 +857,42 @@ static const char *const DIAG_CSV_HEADER =
     "sleep_eligible_s,led_lock_s,wifi_on_s,usb_s,key_events,ble_events,ble_failures\n";
 
 /* No periodic network transmission: the user explicitly wakes Wi-Fi to
-   download this CSV after the 1-2 day battery-powered observation period. */
+   download this CSV (optional ?limit=N keeps only the latest N rows). */
 static esp_err_t diagnostics_get(httpd_req_t *req)
 {
+    unsigned limit = 0;
+    char query[64];
+    char val[16];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "limit", val, sizeof(val)) == ESP_OK) {
+        char *end = NULL;
+        long parsed = strtol(val, &end, 10);
+        if (end != val && *end == '\0' && parsed > 0) limit = (unsigned)parsed;
+    }
     no_cache(req);
     httpd_resp_set_type(req, "text/csv; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=luma-air-diagnostics.csv");
     esp_err_t err = httpd_resp_send_chunk(req, DIAG_CSV_HEADER, HTTPD_RESP_USE_STRLEN);
     unsigned count = air_diag_count();
-    for (unsigned i = 0; err == ESP_OK && i < count; ++i) {
+    unsigned start = (limit > 0 && limit < count) ? (count - limit) : 0;
+    char batch[512];
+    size_t used = 0;
+    for (unsigned i = start; err == ESP_OK && i < count; ++i) {
         air_diag_point_t point;
         char row[160];
         if (!air_diag_get(i, &point)) break;
         int len = diag_csv_row(&point, row, sizeof(row));
         if (len < 0 || (size_t)len >= sizeof(row)) return ESP_FAIL;
-        err = httpd_resp_send_chunk(req, row, len);
+        if (used + (size_t)len > sizeof(batch)) {
+            err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+            used = 0;
+            if (err != ESP_OK) break;
+        }
+        memcpy(batch + used, row, (size_t)len);
+        used += (size_t)len;
+    }
+    if (err == ESP_OK && used > 0) {
+        err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
     }
     if (err != ESP_OK) return err;
     return httpd_resp_send_chunk(req, NULL, 0);
@@ -822,7 +906,7 @@ static esp_err_t led_runtime_get(httpd_req_t *req)
     int length = snprintf(json, sizeof(json),
         "{\"now_ms\":%lu,\"frames\":%lu,\"frame_ms\":%lu,\"elapsed_ms\":%lu,"
         "\"wait_ms\":%lu,\"lit_frames\":%lu,\"last_lit_ms\":%lu,\"ticks\":%lu,"
-        "\"mode\":%d,\"red_mode\":%d,\"sleeping\":%s,\"power_locked\":%s,\"task_state\":%d,"
+        "\"mode\":%d,\"red_mode\":%d,\"event_seq\":%lu,\"event_mode\":%d,\"sleeping\":%s,\"power_locked\":%s,\"task_state\":%d,"
         "\"stack_free\":%lu,\"duty\":[%lu,%lu],\"wifi_off\":%s,\"radio_ble\":%s,"
         "\"light_sleep_enabled\":%s,\"wakeup_ready\":%s,\"usb_connected\":%s,"
         "\"ble_connected\":%s}",
@@ -830,7 +914,8 @@ static esp_err_t led_runtime_get(httpd_req_t *req)
         (unsigned long)runtime.frame_ms, (unsigned long)runtime.elapsed_ms,
         (unsigned long)runtime.wait_ms, (unsigned long)runtime.lit_frames,
         (unsigned long)runtime.last_lit_ms, (unsigned long)runtime.ticks,
-        runtime.mode, runtime.red_mode, runtime.sleeping ? "true" : "false",
+        runtime.mode, runtime.red_mode, (unsigned long)runtime.event_seq, runtime.event_mode,
+        runtime.sleeping ? "true" : "false",
         runtime.power_locked ? "true" : "false", runtime.task_state,
         (unsigned long)runtime.stack_free, (unsigned long)runtime.duty[0],
         (unsigned long)runtime.duty[1],
@@ -846,36 +931,98 @@ static esp_err_t led_runtime_get(httpd_req_t *req)
     return httpd_resp_send(req, json, length);
 }
 
-/* The 24-hour trend the power panel draws. Points carry their own age, so the
-   client never has to reason about uptime frames or reboot resets. */
+/* Streamed long-term battery curve. Uses the dedicated airlog Flash ring when
+   populated (preserving charge transitions and downsampling >240 points), then
+   appends any newer 15-minute trend points. Points carry their own age in
+   minutes so clients stay agnostic to reboot resets. */
 static esp_err_t battery_history_get(httpd_req_t *req)
 {
+    uint32_t clock_min = 0;
+    bool clock_uncertain = true;
+    air_battery_clock(&clock_min, &clock_uncertain);
     air_batt_trend_t trend;
     air_battery_trend(&trend);
+    if (trend.now_minute > clock_min) clock_min = trend.now_minute;
+    bool uncertain = clock_uncertain || trend.time_uncertain;
+    unsigned diag_count = air_diag_count();
+    bool use_flash = air_diag_using_partition();
     uint32_t now_min = (uint32_t)(esp_timer_get_time() / 60000000ull);
-    char json[2240];
-    int used = snprintf(json, sizeof(json),
-        "{\"interval_min\":%d,\"uptime_min\":%lu,\"time_uncertain\":%s,\"samples\":[",
-        AIR_BATT_TREND_INTERVAL_MIN, (unsigned long)now_min,
-        trend.time_uncertain ? "true" : "false");
-    unsigned emitted = 0;
-    for (int i = 0; used > 0 && i < trend.count; ++i) {
-        const air_batt_trend_point_t *point = &trend.points[i];
-        uint32_t age = trend.now_minute > point->minute ? trend.now_minute - point->minute : 0;
-        if (age > AIR_BATT_TREND_SPAN_MIN) continue;
-        int written = snprintf(json + used, sizeof(json) - used, "%s[%lu,%u,%u]",
-            emitted ? "," : "", (unsigned long)age, (unsigned)point->percent, (unsigned)point->state);
-        if (written < 0 || (size_t)written >= sizeof(json) - used) { used = -1; break; }
-        used += written;
-        ++emitted;
+    uint32_t span_min = AIR_BATT_TREND_SPAN_MIN;
+    unsigned interval_min = AIR_BATT_TREND_INTERVAL_MIN;
+    if (diag_count > 0) {
+        air_diag_point_t oldest = {0};
+        if (air_diag_get(0, &oldest) && clock_min > oldest.minute) {
+            uint32_t dspan = clock_min - oldest.minute;
+            if (dspan > span_min) span_min = dspan;
+        }
+        interval_min = (diag_count > 1 && span_min / diag_count > 15u) ? (span_min / diag_count) : 30u;
     }
-    if (used < 0) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "trend overflow");
-    int length = snprintf(json + used, sizeof(json) - used, "]}");
-    if (length < 0 || (size_t)length >= sizeof(json) - used)
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "trend overflow");
     no_cache(req);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
-    return httpd_resp_send(req, json, used + length);
+    char hdr[192];
+    int hlen = snprintf(hdr, sizeof(hdr),
+        "{\"interval_min\":%u,\"uptime_min\":%lu,\"time_uncertain\":%s,"
+        "\"span_min\":%lu,\"storage\":\"%s\",\"total_samples\":%u,\"samples\":[",
+        interval_min, (unsigned long)now_min, uncertain ? "true" : "false",
+        (unsigned long)span_min, use_flash ? "flash" : "nvs", diag_count);
+    if (hlen < 0 || (size_t)hlen >= sizeof(hdr)) return ESP_FAIL;
+    esp_err_t err = httpd_resp_send_chunk(req, hdr, hlen);
+    char batch[384];
+    size_t used = 0;
+    unsigned emitted = 0;
+    uint32_t last_diag_minute = 0;
+    if (err == ESP_OK && diag_count > 0) {
+        const unsigned max_pts = 240u;
+        unsigned step = diag_count > max_pts ? ((diag_count + max_pts - 1u) / max_pts) : 1u;
+        int prev_state = -1;
+        for (unsigned i = 0; err == ESP_OK && i < diag_count; ++i) {
+            air_diag_point_t p;
+            if (!air_diag_get(i, &p)) continue;
+            if (p.minute > last_diag_minute) last_diag_minute = p.minute;
+            bool state_edge = (prev_state >= 0 && (int)p.charge_state != prev_state);
+            prev_state = (int)p.charge_state;
+            if (step > 1u && i != 0 && i + 1u != diag_count && !state_edge && (i % step) != 0)
+                continue;
+            uint32_t age = clock_min > p.minute ? clock_min - p.minute : 0;
+            char item[40];
+            int ilen = snprintf(item, sizeof(item), "%s[%lu,%u,%u]",
+                                emitted ? "," : "", (unsigned long)age,
+                                (unsigned)p.soc, (unsigned)p.charge_state);
+            if (ilen <= 0 || (size_t)ilen >= sizeof(item)) continue;
+            if (used + (size_t)ilen > sizeof(batch)) {
+                err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+                used = 0;
+                if (err != ESP_OK) break;
+            }
+            memcpy(batch + used, item, (size_t)ilen);
+            used += (size_t)ilen;
+            ++emitted;
+        }
+    }
+    for (int i = 0; err == ESP_OK && i < trend.count; ++i) {
+        const air_batt_trend_point_t *point = &trend.points[i];
+        if (diag_count > 0 && point->minute <= last_diag_minute) continue;
+        uint32_t age = clock_min > point->minute ? clock_min - point->minute : 0;
+        char item[40];
+        int ilen = snprintf(item, sizeof(item), "%s[%lu,%u,%u]",
+                            emitted ? "," : "", (unsigned long)age,
+                            (unsigned)point->percent, (unsigned)point->state);
+        if (ilen <= 0 || (size_t)ilen >= sizeof(item)) continue;
+        if (used + (size_t)ilen > sizeof(batch)) {
+            err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+            used = 0;
+            if (err != ESP_OK) break;
+        }
+        memcpy(batch + used, item, (size_t)ilen);
+        used += (size_t)ilen;
+        ++emitted;
+    }
+    if (err == ESP_OK && used > 0) {
+        err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+    }
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, "]}", 2);
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    return err;
 }
 
 static esp_err_t led_post(httpd_req_t *req)
@@ -1144,6 +1291,38 @@ static void usb_setup_task(void *unused)
             fflush(stdout);
             continue;
         }
+        if (strcmp(line, "DIAG") == 0 || strncmp(line, "DIAG ", 5) == 0) {
+            unsigned count = air_diag_count();
+            unsigned limit = 96u;
+            if (strncmp(line, "DIAG ", 5) == 0) {
+                const char *arg = line + 5;
+                if (strcmp(arg, "ALL") == 0 || strcmp(arg, "all") == 0) {
+                    limit = 0u;
+                } else {
+                    char *end = NULL;
+                    long parsed = strtol(arg, &end, 10);
+                    if (end != arg && *end == '\0' && parsed > 0) limit = (unsigned)parsed;
+                }
+            }
+            unsigned start = (limit > 0u && limit < count) ? (count - limit) : 0u;
+            printf("AIRDIAG:BEGIN count=%u showing=%u interval_min=30 capacity=%u storage=%s\n",
+                   count, count - start, air_diag_capacity(),
+                   air_diag_using_partition() ? "flash" : "nvs");
+            printf("AIRDIAG:%s", DIAG_CSV_HEADER);
+            for (unsigned i = start; i < count; ++i) {
+                air_diag_point_t point;
+                char row[160];
+                if (!air_diag_get(i, &point)) break;
+                int len = diag_csv_row(&point, row, sizeof(row));
+                if (len > 0 && (size_t)len < sizeof(row)) printf("AIRDIAG:%s", row);
+                /* Let the USB Serial/JTAG TX FIFO drain; this is an explicit
+                   diagnostic export, never a background periodic task. */
+                if (((i - start) % 8u) == 7u) { fflush(stdout); vTaskDelay(pdMS_TO_TICKS(20)); }
+            }
+            puts("AIRDIAG:END");
+            fflush(stdout);
+            continue;
+        }
 #if CONFIG_LUMA_WIFI_PRODUCT
         if (strcmp(line, "ROLE GATEWAY") == 0 || strcmp(line, "ROLE REMOTE") == 0) {
             bool to_gw = strcmp(line, "ROLE GATEWAY") == 0;
@@ -1182,26 +1361,6 @@ static void usb_setup_task(void *unused)
             fflush(stdout);
             continue;
         }
-#else
-        if (strcmp(line, "DIAG") == 0) {
-            unsigned count = air_diag_count();
-            printf("AIRDIAG:BEGIN count=%u interval_min=30 capacity=%u\n",
-                   count, AIR_DIAG_POINTS);
-            printf("AIRDIAG:%s", DIAG_CSV_HEADER);
-            for (unsigned i = 0; i < count; ++i) {
-                air_diag_point_t point;
-                char row[160];
-                if (!air_diag_get(i, &point)) break;
-                int len = diag_csv_row(&point, row, sizeof(row));
-                if (len > 0 && (size_t)len < sizeof(row)) printf("AIRDIAG:%s", row);
-                /* Let the USB Serial/JTAG TX FIFO drain; this is an explicit
-                   diagnostic export, never a background periodic task. */
-                if ((i % 8u) == 7u) { fflush(stdout); vTaskDelay(pdMS_TO_TICKS(20)); }
-            }
-            puts("AIRDIAG:END");
-            fflush(stdout);
-            continue;
-        }
 #endif
         if (!air_event_accepting()) {
             memset(line, 0, sizeof(line));
@@ -1236,13 +1395,34 @@ static void usb_setup_task(void *unused)
         const cJSON *op = cJSON_GetObjectItemCaseSensitive(json, "op");
         if (cJSON_IsString(op) && strcmp(op->valuestring, "radio") == 0) {
             const cJSON *mode = cJSON_GetObjectItemCaseSensitive(json, "ble_only");
-            if (cJSON_IsBool(mode)) {
-                atomic_store(&s_radio_request, cJSON_IsTrue(mode) ? 2 : 1);
-                puts("AIRCFG:RADIO_PENDING");
-            } else puts("AIRCFG:ERR");
+            const cJSON *telem = cJSON_GetObjectItemCaseSensitive(json, "ble_telemetry");
+            bool has_mode = cJSON_IsBool(mode);
+            bool has_telem = cJSON_IsBool(telem);
+            bool next_ble = has_mode ? cJSON_IsTrue(mode) : s_config.ble_only;
+            bool next_telem = has_telem ? cJSON_IsTrue(telem) : s_config.ble_telemetry;
             cJSON_Delete(json);
             memset(line, 0, sizeof(line));
-            fflush(stdout);
+            if (!has_mode && !has_telem) {
+                puts("AIRCFG:ERR");
+                fflush(stdout);
+                continue;
+            }
+            air_config_t next = s_config;
+            next.ble_only = next_ble;
+            next.ble_telemetry = next_telem;
+            esp_err_t rerr = air_config_save(&next);
+            memset(&next, 0, sizeof(next));
+            if (rerr == ESP_OK) {
+                s_config.ble_only = next_ble;
+                s_config.ble_telemetry = next_telem;
+                printf("AIRCFG:RADIO_OK mode=%s telemetry=%d\n", next_ble ? "ble" : "wifi", next_telem ? 1 : 0);
+                fflush(stdout);
+                vTaskDelay(pdMS_TO_TICKS(500));
+                esp_restart();
+            } else {
+                puts("AIRCFG:ERR");
+                fflush(stdout);
+            }
             continue;
         }
         if (cJSON_IsString(op) && strcmp(op->valuestring, "ha_restore") == 0) {
@@ -2038,6 +2218,9 @@ static esp_err_t ota_get(httpd_req_t *req)
     cJSON_AddStringToObject(json, "board", AIR_OTA_BOARD_ID);
     cJSON_AddStringToObject(json, "edition", AIR_OTA_EDITION_ID);
     cJSON_AddStringToObject(json, "manifest_url", AIR_OTA_MANIFEST_URL);
+    cJSON_AddNumberToObject(json, "partition_schema", air_ota_partition_schema());
+    cJSON_AddBoolToObject(json, "partition_upgrade_needed", !air_diag_using_partition());
+    cJSON_AddStringToObject(json, "log_storage", air_diag_using_partition() ? "flash" : "nvs");
     cJSON_AddBoolToObject(json, "busy", atomic_load(&s_ota_busy) || air_ota_online_busy());
     air_ota_online_status_t ost;
     air_ota_online_status(&ost);
@@ -2049,6 +2232,9 @@ static esp_err_t ota_get(httpd_req_t *req)
         cJSON_AddNumberToObject(online, "total", ost.total);
         cJSON_AddStringToObject(online, "target_version", ost.target_version);
         cJSON_AddStringToObject(online, "error", ost.error);
+        cJSON_AddBoolToObject(online, "requires_usb", ost.requires_usb);
+        cJSON_AddStringToObject(online, "usb_reason", ost.usb_reason);
+        cJSON_AddStringToObject(online, "usb_url", ost.usb_url);
     }
     char *body = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
@@ -2066,14 +2252,26 @@ static esp_err_t ota_post(httpd_req_t *req)
     if (atomic_load(&s_ota_busy) || air_ota_online_busy())
         return ha_json_error(req, "409 Conflict", "已有固件传输在进行");
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
-    if (!next) return ha_json_error(req, "409 Conflict", "没有可用的备用槽位");
+    if (!next) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        no_cache(req);
+        return httpd_resp_sendstr(req,
+            "{\"error\":\"没有可用的 Wi-Fi OTA 槽位，请连接 USB 并下载最新固件刷入\",\"requires_usb\":true}");
+    }
     air_batt_status_t batt;
     air_battery_get(&batt);
     if (batt.level == AIR_BATT_LEVEL_CRITICAL)
         return ha_json_error(req, "409 Conflict", "电量极低，拒绝固件更新");
     size_t total = (size_t)req->content_len;
     if (total <= 0) return ha_json_error(req, "400 Bad Request", "缺少固件内容");
-    if (total > next->size) return ha_json_error(req, "413 Payload Too Large", "固件超过备用槽位容量");
+    if (total > next->size) {
+        httpd_resp_set_status(req, "413 Payload Too Large");
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        no_cache(req);
+        return httpd_resp_sendstr(req,
+            "{\"error\":\"当前固件无法通过 Wi-Fi OTA 完整刷入（分区容量或分区表不匹配），请连接 USB 并下载最新固件刷入\",\"requires_usb\":true}");
+    }
     if (!air_network_work_begin()) return ha_json_error(req, "503 Service Unavailable", "网络正忙，稍后再试");
     char *ota_chunk_buf = malloc(OTA_CHUNK_BUF_SIZE);
     if (!ota_chunk_buf) {
@@ -2120,6 +2318,13 @@ static esp_err_t ota_post(httpd_req_t *req)
                  esp_err_to_name(err));
         /* esp_ota_write already rejects a wrong magic byte on the first chunk
            (received then stays 0), so the error kind decides, not the count. */
+        if (err == ESP_ERR_INVALID_SIZE || err == ESP_ERR_OTA_PARTITION_CONFLICT) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_set_type(req, "application/json; charset=utf-8");
+            no_cache(req);
+            return httpd_resp_sendstr(req,
+                "{\"error\":\"当前固件无法通过 Wi-Fi OTA 完整刷入（分区容量或分区表不匹配），请连接 USB 并下载最新固件刷入\",\"requires_usb\":true}");
+        }
         return ha_json_error(req, "400 Bad Request",
             err == ESP_ERR_OTA_VALIDATE_FAILED || received == total ?
             "固件校验失败，未切换启动槽" : "固件传输中断，未切换启动槽");
@@ -2153,6 +2358,9 @@ static esp_err_t ota_online_check_get(httpd_req_t *req)
         cJSON_AddStringToObject(json, "sha256", res.sha256);
         cJSON_AddStringToObject(json, "notes", res.notes);
         cJSON_AddStringToObject(json, "bin_url", res.bin_url);
+        cJSON_AddBoolToObject(json, "requires_usb", res.requires_usb);
+        cJSON_AddStringToObject(json, "usb_reason", res.usb_reason);
+        cJSON_AddStringToObject(json, "usb_url", res.usb_url);
     } else {
         cJSON_AddStringToObject(json, "error",
             res.error[0] ? res.error : "检查线上更新失败");
@@ -3123,12 +3331,8 @@ static void battery_reserve_sleep(void)
     esp_deep_sleep(AIR_BATT_POWER_CHECK_US);
 }
 
-static void idle_deep_sleep(void)
+static void reenter_idle_deep_sleep(void)
 {
-    /* Ultra-low-power standby (~20 uA) when BLE discovery is off and Wi-Fi has
-       been suspended on battery. All 3 physical keys sit on ESP32-C3 RTC GPIOs
-       (0/1/3) so any key press wakes immediately; a 60 s timer polls USB power. */
-    s_idle_deep_sleep = true;
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     air_battery_hold_charge_for_deep_sleep();
     const uint64_t key_mask = (1ULL << AIR_GPIO_KEY1) |
@@ -3136,10 +3340,36 @@ static void idle_deep_sleep(void)
                               (1ULL << AIR_GPIO_KEY3);
     if (esp_deep_sleep_enable_gpio_wakeup(key_mask, ESP_GPIO_WAKEUP_GPIO_LOW) == ESP_OK) {
         esp_sleep_enable_timer_wakeup(AIR_IDLE_DEEP_SLEEP_USB_CHECK_US);
-        ESP_LOGI(TAG, "idle deep sleep: 3-key GPIO wake + 60s USB check");
         esp_deep_sleep_start();
     }
-    s_idle_deep_sleep = false;
+    s_deep_rtc.active = false;
+}
+
+static void idle_deep_sleep(void)
+{
+    /* Ultra-low-power standby (~20 uA) when BLE discovery is off and Wi-Fi has
+       been suspended on battery. All 3 physical keys sit on ESP32-C3 RTC GPIOs
+       (0/1/3) so any key press wakes immediately; a 60 s timer checks USB power
+       and samples battery once per hour into RTC memory for batched Flash flush. */
+    uint32_t now_min = 0;
+    bool uncertain = true;
+    air_battery_clock(&now_min, &uncertain);
+    air_batt_history_t hist = {0};
+    air_battery_history(&hist);
+    air_batt_status_t batt = {0};
+    air_battery_get(&batt);
+    memset(&s_deep_rtc, 0, sizeof(s_deep_rtc));
+    s_deep_rtc.magic = AIR_DEEP_LOG_RTC_MAGIC;
+    s_deep_rtc.active = true;
+    s_deep_rtc.charge_enabled = s_config.charge_enabled;
+    s_deep_rtc.time_uncertain = uncertain;
+    s_deep_rtc.base_minute = now_min;
+    s_deep_rtc.full_mv = (int16_t)hist.full_mv;
+    s_deep_rtc.last_soc = (batt.percent >= 0 && batt.percent <= 100) ? (int8_t)batt.percent : -1;
+    s_deep_rtc.last_mv = (int16_t)batt.mv_smooth;
+    s_deep_rtc.last_state = batt.state;
+    ESP_LOGI(TAG, "idle deep sleep: 3-key GPIO wake + 60s USB check + hourly log");
+    reenter_idle_deep_sleep();
 }
 
 static void battery_stop_radios(void *unused)
@@ -3154,6 +3384,72 @@ static void battery_stop_radios(void *unused)
 void app_main(void)
 {
     s_main_task = xTaskGetCurrentTaskHandle();
+    bool idle_deep_wake = (esp_reset_reason() == ESP_RST_DEEPSLEEP) &&
+                          (s_deep_rtc.magic == AIR_DEEP_LOG_RTC_MAGIC) && s_deep_rtc.active;
+    if (idle_deep_wake) {
+        esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+        if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
+            ++s_deep_rtc.total_sleep_min;
+            ++s_deep_rtc.since_sample_min;
+            ++s_deep_rtc.pending_discharge_min;
+            if (!air_battery_fast_external_power()) {
+                if (s_deep_rtc.since_sample_min >= AIR_DEEP_LOG_INTERVAL_MIN) {
+                    int mv = -1;
+                    bool got_mv = air_battery_quick_sample_mv(&mv);
+                    int soc = got_mv ? air_batt_ocv_percent_calibrated(mv, s_deep_rtc.full_mv) : 255;
+                    int vsoc = got_mv ? air_batt_ocv_percent(mv) : 255;
+                    if (got_mv && soc >= 0 && soc <= 100) {
+                        s_deep_rtc.last_soc = (int8_t)soc;
+                        s_deep_rtc.last_mv = (int16_t)mv;
+                        s_deep_rtc.last_state = AIR_BATT_STATE_DISCHARGING;
+                    }
+                    uint32_t interval_s = s_deep_rtc.since_sample_min * 60u;
+                    if (s_deep_rtc.count < AIR_DEEP_LOG_BATCH_MAX) {
+                        s_deep_rtc.samples[s_deep_rtc.count++] = (air_diag_point_t){
+                            .minute = s_deep_rtc.base_minute + s_deep_rtc.total_sleep_min,
+                            .battery_mv = got_mv ? (int16_t)mv : -1,
+                            .soc = (uint8_t)soc,
+                            .voltage_soc = (uint8_t)vsoc,
+                            .charge_state = AIR_BATT_STATE_DISCHARGING,
+                            .flags = AIR_DIAG_DEEP_SLEEP | (s_deep_rtc.time_uncertain ? AIR_DIAG_TIME_UNCERTAIN : 0),
+                            .auto_sleep_s = interval_s > UINT16_MAX ? UINT16_MAX : (uint16_t)interval_s,
+                            .eligible_s = interval_s > UINT16_MAX ? UINT16_MAX : (uint16_t)interval_s,
+                        };
+                    }
+                    s_deep_rtc.since_sample_min = 0;
+                    bool critical = got_mv && air_batt_boot_protect(false, false, mv);
+                    bool low_batt = got_mv && mv <= AIR_BATT_LOW_MV;
+                    if (s_deep_rtc.count >= AIR_DEEP_LOG_BATCH_MAX || low_batt || critical) {
+                        if (nvs_flash_init() == ESP_OK) {
+                            air_diag_init();
+                            for (unsigned i = 0; i < s_deep_rtc.count; ++i) {
+                                (void)air_diag_append_point(&s_deep_rtc.samples[i]);
+                            }
+                            air_battery_start(s_deep_rtc.charge_enabled);
+                            air_battery_record_deep_sleep(s_deep_rtc.pending_discharge_min,
+                                                          got_mv ? mv : -1,
+                                                          got_mv ? soc : -1);
+                            s_deep_rtc.count = 0;
+                            s_deep_rtc.pending_discharge_min = 0;
+                        }
+                        if (critical) {
+                            s_deep_rtc.active = false;
+                            battery_reserve_sleep();
+                        }
+                    }
+                }
+                reenter_idle_deep_sleep();
+            }
+        } else if (wake_cause == ESP_SLEEP_WAKEUP_GPIO) {
+            uint64_t wake_pins = esp_sleep_get_gpio_wakeup_status();
+            for (int i = 0; i < 3; ++i) {
+                if (wake_pins & (1ULL << s_key_gpio[i])) {
+                    s_deep_wake_key = i;
+                    break;
+                }
+            }
+        }
+    }
     ESP_LOGI(TAG, "Luma Air setup firmware");
     esp_pm_config_t initial_pm = {.max_freq_mhz = 160, .min_freq_mhz = 40, .light_sleep_enable = false};
     ESP_ERROR_CHECK(esp_pm_configure(&initial_pm));
@@ -3197,24 +3493,8 @@ void app_main(void)
     }
 #endif
     air_battery_start(charge_enabled);
-    bool idle_deep_wake = s_idle_deep_sleep && esp_reset_reason() == ESP_RST_DEEPSLEEP;
-    if (idle_deep_wake) {
-        esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
-        if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            if (!air_battery_external_power()) {
-                idle_deep_sleep();
-            }
-        } else if (wake_cause == ESP_SLEEP_WAKEUP_GPIO) {
-            uint64_t wake_pins = esp_sleep_get_gpio_wakeup_status();
-            for (int i = 0; i < 3; ++i) {
-                if (wake_pins & (1ULL << s_key_gpio[i])) {
-                    s_deep_wake_key = i;
-                    break;
-                }
-            }
-        }
-        s_idle_deep_sleep = false;
+    if (idle_deep_wake && s_deep_rtc.last_soc >= 0 && s_deep_rtc.last_mv > 0) {
+        air_battery_seed_rtc_soc(s_deep_rtc.last_soc, s_deep_rtc.last_mv, s_deep_rtc.last_state);
     }
     bool reserve_wake = s_battery_reserve && esp_reset_reason() == ESP_RST_DEEPSLEEP;
     /* The ADC divider and charger pins need time to settle. With CE off, a
@@ -3234,7 +3514,21 @@ void app_main(void)
         }
         air_led_set_battery(-1, AIR_BATT_LEVEL_NORMAL);
     }
-    if (err == ESP_OK) air_diag_init();
+    if (err == ESP_OK) {
+        air_diag_init();
+        if (s_deep_rtc.magic == AIR_DEEP_LOG_RTC_MAGIC &&
+            (s_deep_rtc.active || s_deep_rtc.count > 0 || s_deep_rtc.pending_discharge_min > 0)) {
+            for (unsigned i = 0; i < s_deep_rtc.count; ++i) {
+                (void)air_diag_append_point(&s_deep_rtc.samples[i]);
+            }
+            if (s_deep_rtc.pending_discharge_min > 0) {
+                air_battery_record_deep_sleep(s_deep_rtc.pending_discharge_min, -1, -1);
+            }
+            s_deep_rtc.active = false;
+            s_deep_rtc.count = 0;
+            s_deep_rtc.pending_discharge_min = 0;
+        }
+    }
     if (err == ESP_OK) {
         usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 512, .rx_buffer_size = 512};
         esp_err_t usb_err = usb_serial_jtag_driver_install(&usb);
@@ -3320,15 +3614,21 @@ void app_main(void)
     if (s_wake_keys && xTaskCreate(wake_key_worker, "wake_keys", key_task_stack, NULL, 3, &s_wake_key_task) != pdPASS) {
         vQueueDelete(s_wake_keys); s_wake_keys = NULL;
     }
-    if (xTaskCreate(key_scan_task, "key_scan", key_task_stack, NULL, 5, &s_key_task) != pdPASS)
-        ESP_LOGE(TAG, "Scene key scanner unavailable: out of memory");
     if (s_deep_wake_key >= 0 && s_deep_wake_key < 3 && !air_lock_active()) {
         int wk = s_deep_wake_key;
         s_deep_wake_key = -1;
-        uint32_t fb = air_led_begin();
-        if (!s_ble_mode) request_network_wake();
-        send_key_event(wk, AIR_KEY_SHORT, fb);
+        if (gpio_get_level(s_key_gpio[wk]) == 0) {
+            /* Key is still held across Deep Sleep boot: hand to key_scan_task so
+               holding Key 1/2/3 runs the real hold gesture instead of firing a false short press. */
+            s_deep_wake_held_key = wk;
+        } else {
+            uint32_t fb = air_led_begin();
+            if (!s_ble_mode) request_network_wake();
+            send_key_event(wk, AIR_KEY_SHORT, fb);
+        }
     }
+    if (xTaskCreate(key_scan_task, "key_scan", key_task_stack, NULL, 5, &s_key_task) != pdPASS)
+        ESP_LOGE(TAG, "Scene key scanner unavailable: out of memory");
     bool was_external_power = false;
     uint32_t standby_since_ms = 0;
     for (;;) {
@@ -3434,11 +3734,12 @@ void app_main(void)
                     ESP_LOGI(TAG,"1+3 hold 2s: BLE pairing %s, 180-second window",
                              pair_err==ESP_OK?"opened":"failed");
                     air_led_hold(false);
-                    air_led_config_t led;
-                    air_led_get_config(&led);
-                    air_led_preview(AIR_LED_GREEN_DOUBLE,led.channel_a,led.channel_b,
-                                    led.red_channel,led.profile,180000,0,led.idle_brightness);
-                    if (pair_err != ESP_OK) air_led_setup_result(false);
+                    if (pair_err == ESP_OK) {
+                        s_temp_ble_deadline = esp_timer_get_time() + AIR_TEMP_BLE_WINDOW_US;
+                        air_led_set_discovery(true);
+                    } else {
+                        air_led_setup_result(false);
+                    }
                 } else {
                     ESP_LOGI(TAG, "1+3 hold 2s: Wi-Fi already configured or BLE active; skipping Web-BLE to preserve TLS heap");
                 }
@@ -3505,28 +3806,59 @@ void app_main(void)
                 fflush(stdout);
             }
         }
+        if (atomic_exchange(&s_temp_ble_request, false) && !air_lock_active()) {
+            /* Mutual exclusion with Key 2 SoftAP: close AP+STA SoftAP first so
+               NimBLE has clean heap headroom and only one discovery mode runs. */
+            if (air_network_setup_active()) {
+                (void)air_network_close_setup();
+                s_setup_deadline = 0;
+                air_led_set_setup(false);
+            }
+            s_ble_paused_for_setup = false;
+            power_activity();
+            if (!s_ble_mode && s_config.wifi_ssid[0]) request_network_wake();
+            esp_err_t ble_err = air_ble_started() ? ESP_OK : air_ble_start();
+            if (ble_err == ESP_OK) {
+                s_temp_ble_deadline = esp_timer_get_time() + AIR_TEMP_BLE_WINDOW_US;
+                air_led_set_discovery(true);
+                ESP_LOGI(TAG, "key 1 hold: temporary BLE quick discovery opened for 180 s");
+            } else {
+                air_led_setup_result(false);
+                ESP_LOGE(TAG, "key 1 BLE discovery failed: %s", esp_err_to_name(ble_err));
+            }
+        }
         if (atomic_exchange(&s_reopen_setup, false)) {
-            /* Key-2 3 s hold ALWAYS opens Wi-Fi, even if locked or in BLE mode. */
+            /* Key-2 3 s hold ALWAYS opens Wi-Fi, even if locked or in BLE mode.
+               Mutually exclude Key 1 temporary BLE discovery (and pause permanent
+               BLE telemetry while SoftAP + HTTPD are running to preserve heap). */
             if (air_lock_active()) (void)air_lock_toggle();
             atomic_store(&s_power_fault, false);
+            if (s_temp_ble_deadline) {
+                s_temp_ble_deadline = 0;
+                air_led_set_discovery(false);
+            }
+            if (!s_ble_mode && air_ble_started()) {
+                if (s_config.ble_telemetry) s_ble_paused_for_setup = true;
+                (void)air_ble_stop();
+            }
             power_activity();
             esp_err_t recovery_err = air_network_open_setup();
             if (recovery_err == ESP_OK && !s_web && start_web() != ESP_OK) {
                 web_retry_arm();
                 recovery_err = ESP_FAIL;
             }
-            air_led_setup_result(recovery_err == ESP_OK);
             if (recovery_err == ESP_OK) {
                 if (CONFIG_LUMA_WIFI_PRODUCT) {
                     air_product_open_pairing();
-                    /* Do NOT start NimBLE (~48 KiB SRAM) while Wi-Fi AP+STA +
-                       HTTPD are running; starting BLE on top of AP+STA exhausts
-                       ESP32-C3 heap down to <1 KiB and breaks web access. */
                 }
                 air_led_set_sleeping(false);
                 s_setup_deadline = esp_timer_get_time() + 180000000;
+                air_led_set_setup(true);
                 ESP_LOGI(TAG, "key 2 hold: Wi-Fi + setup AP reopened for 180 s");
-            } else ESP_LOGE(TAG, "setup recovery failed: %s", esp_err_to_name(recovery_err));
+            } else {
+                air_led_setup_result(false);
+                ESP_LOGE(TAG, "setup recovery failed: %s", esp_err_to_name(recovery_err));
+            }
         }
         if (!s_fw_confirmed && (air_network_sta_connected() || air_network_ap_clients() > 0 ||
             (s_ble_mode && air_ble_ready()) ||
@@ -3582,10 +3914,40 @@ void app_main(void)
                 }
             }
         }
+        /* Resume permanent BLE telemetry (if paused for Key 2 SoftAP) once AP closes. */
+        if (!s_ble_mode && !air_network_setup_active()) {
+            s_setup_deadline = 0;
+            if (s_ble_paused_for_setup && s_config.ble_telemetry && !air_ble_started()) {
+                if (air_ble_start() == ESP_OK) {
+                    s_ble_paused_for_setup = false;
+                    ESP_LOGI(TAG, "setup AP closed: permanent BLE telemetry resumed");
+                }
+            }
+        }
+        /* Temporary Key 1 BLE discovery window: keep alive while HarmonyOS App is
+           connected over BLE or actively using the web API, then stop BLE cleanly. */
+        if (s_temp_ble_deadline > 0) {
+            bool app_active = air_ble_control_connected()
+#if CONFIG_LUMA_WIFI_PRODUCT
+                || air_ble_setup_connected()
+#endif
+                || (s_web && (uint32_t)(power_now() - atomic_load(&s_last_activity_ms)) < 60000u);
+            if (app_active) {
+                int64_t renew_to = esp_timer_get_time() + 120000000LL;
+                if (renew_to > s_temp_ble_deadline) s_temp_ble_deadline = renew_to;
+            } else if (esp_timer_get_time() >= s_temp_ble_deadline) {
+                s_temp_ble_deadline = 0;
+                air_led_set_discovery(false);
+                if (!s_ble_mode && !s_config.ble_telemetry && air_ble_started()) {
+                    (void)air_ble_stop();
+                    ESP_LOGI(TAG, "temporary BLE discovery expired; returning to normal power policy");
+                }
+            }
+        }
         air_led_set_setup(s_web && !air_network_suspended() &&
                           (s_ble_mode ? air_network_setup_active() &&
                            s_setup_deadline > esp_timer_get_time() :
-                          !s_config.wifi_ssid[0] || air_network_ap_clients() > 0));
+                          air_network_setup_active() || !s_config.wifi_ssid[0]));
         uint32_t idle_s = atomic_load(&s_wifi_idle_s);
         /* "Stay online" only means anything to a device that was online. */
         if (s_ble_mode && !idle_s) idle_s = AIR_MANAGEMENT_IDLE_S;
@@ -3671,7 +4033,8 @@ void app_main(void)
         air_diag_poll(&diagnostic);
         bool battery_standby = air_network_suspended() && !on_external_power && !s_web &&
             keys_released && !atomic_load(&s_wake_network) && !atomic_load(&s_wake_pending) &&
-            !air_network_setup_active() && batt.level == AIR_BATT_LEVEL_NORMAL;
+            !air_network_setup_active() && !s_setup_deadline && !s_temp_ble_deadline &&
+            batt.level != AIR_BATT_LEVEL_CRITICAL;
         if (battery_standby) {
             if (!standby_since_ms) standby_since_ms = power_now();
             if (!s_ble_mode && !s_config.ble_telemetry && !air_ble_started() &&

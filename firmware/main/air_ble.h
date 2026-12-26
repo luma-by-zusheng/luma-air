@@ -18,6 +18,7 @@ typedef struct {
 } air_ble_telemetry_t;
 
 esp_err_t air_ble_start(void);
+esp_err_t air_ble_stop(void);
 bool air_ble_queue_key(unsigned key, air_key_gesture_t gesture, uint32_t feedback);
 void air_ble_set_telemetry(const air_ble_telemetry_t *telemetry);
 bool air_ble_ready(void);

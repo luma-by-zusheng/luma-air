@@ -801,6 +801,22 @@ esp_err_t air_network_open_setup(void)
     return ESP_OK;
 }
 
+esp_err_t air_network_close_setup(void)
+{
+    s_setup_until_us = 0;
+    if (air_network_suspended()) return ESP_OK;
+    if (s_wifi_configured) {
+        wifi_mode_t mode;
+        if (esp_wifi_get_mode(&mode) == ESP_OK && mode == WIFI_MODE_APSTA) {
+            esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+            if (err != ESP_OK) return err;
+            ESP_LOGI(TAG, "setup AP closed cleanly; keeping STA");
+        }
+        return ESP_OK;
+    }
+    return air_network_suspend();
+}
+
 bool air_network_sta_connected(void) { return s_sta_connected && !air_network_suspended(); }
 
 void air_network_get_ip(char *out, size_t capacity)

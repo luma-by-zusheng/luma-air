@@ -6,6 +6,29 @@ const air_led_pattern_t *air_led_pattern(int mode)
 {
     return mode >= 0 && mode < AIR_LED_MODE_COUNT ? &s_patterns[mode] : NULL;
 }
+/* Dual-color double-blink for temporary BLE quick discovery / pairing:
+   two crisp amber-warm flashes followed by ~1.66 s dark rest (2.2 s period),
+   keeping LED PM lock off for ~75% of the window. */
+const air_led_pattern_t *air_led_discovery_pattern(void)
+{
+    static const air_led_pattern_t s_discovery = {
+        .count = 9,
+        .loop = true,
+        .decorative = false,
+        .frames = {
+            {0, 0, 0},
+            {40, 300, 460},
+            {140, 300, 460},
+            {200, 0, 0},
+            {340, 0, 0},
+            {380, 300, 460},
+            {480, 300, 460},
+            {540, 0, 0},
+            {2200, 0, 0},
+        },
+    };
+    return &s_discovery;
+}
 uint32_t air_led_pattern_duration(const air_led_pattern_t *pattern)
 {
     return pattern && pattern->count ? pattern->frames[pattern->count - 1].ms : 0;

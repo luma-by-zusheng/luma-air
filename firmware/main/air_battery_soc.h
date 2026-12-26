@@ -11,17 +11,18 @@ typedef struct {
     uint32_t accumulated_ms;
 } air_batt_soc_filter_t;
 
-/* Reuse a stored DISCHARGING estimate only if its voltage still agrees with
-   this boot's observation. Charging and pack replacement must not inherit it. */
+/* Reuse a stored DISCHARGING or FULL estimate only if its voltage still agrees
+   with this boot's observation. Charging and pack replacement must not inherit it. */
 static inline bool air_batt_soc_can_restore(int saved_soc, int saved_mv,
                                             int saved_state, int fresh_soc,
                                             int measured_mv, int state)
 {
     int delta = saved_mv - measured_mv;
     int diff = saved_soc - fresh_soc;
-    return saved_soc >= 0 && saved_soc <= 100 && saved_mv >= 3200 &&
-           saved_mv <= 4350 && saved_state == 1 && state == 1 &&
-           delta >= -100 && delta <= 100 && diff >= -18 && diff <= 18;
+    bool state_ok = (saved_state == 1 || saved_state == 3) && state == 1;
+    return state_ok && saved_soc >= 0 && saved_soc <= 100 && saved_mv >= 3200 &&
+           saved_mv <= 4350 &&
+           delta >= -120 && delta <= 120 && diff >= -18 && diff <= 18;
 }
 
 /* state: 1=discharging, 2=charging, 3=full.
@@ -66,8 +67,7 @@ static inline int air_batt_soc_step(air_batt_soc_filter_t *filter,
         filter->accumulated_ms = 0;
     }
     if (!direction) return filter->percent;
-    const uint32_t interval = state == 2 ? 180000u :
-                              direction < 0 ? 45000u : 90000u;
+    const uint32_t interval = state == 2 ? 180000u : 90000u;
     filter->accumulated_ms += elapsed_ms > 5000u ? 5000u : elapsed_ms;
     if (filter->accumulated_ms >= interval) {
         filter->percent += direction;

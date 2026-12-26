@@ -10,6 +10,7 @@
 esp_err_t air_network_start(const air_config_t *config);
 void air_network_poll(void);
 esp_err_t air_network_open_setup(void);
+esp_err_t air_network_close_setup(void);
 esp_err_t air_network_configure_wifi(const air_config_t *config);
 const char *air_network_join_state(void);
 #define AIR_WIFI_SCAN_MAX 20

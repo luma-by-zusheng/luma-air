@@ -24,6 +24,7 @@ typedef struct { uint32_t ms; uint16_t red, green; } air_led_frame_t;
    stored effect blobs keep their size. The four-flash presets need 10. */
 typedef struct { uint8_t count; bool loop, decorative; air_led_frame_t frames[10]; } air_led_pattern_t;
 const air_led_pattern_t *air_led_pattern(int mode);
+const air_led_pattern_t *air_led_discovery_pattern(void);
 void air_led_sample(int mode, uint32_t elapsed, uint16_t out[2]);
 void air_led_sample_pattern(const air_led_pattern_t *pattern, uint32_t elapsed, uint16_t out[2]);
 uint32_t air_led_duration(int mode);

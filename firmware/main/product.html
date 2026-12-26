@@ -1370,6 +1370,7 @@ function renderSettings(){
       `<div class="card">`+
         liRow('Wi-Fi',wifiVal,'st-wifi',true)+
         liRow('日常无线模式',radioVal,'st-radio',true)+
+        `<label class="li" style="cursor:pointer" aria-label="蓝牙快速发现"><span>蓝牙快速发现</span><input type="checkbox" id="st-quick-disc"${cfg.ble_telemetry?' checked':''}${cfg.ble_only?' disabled':''} style="width:22px;height:22px;accent-color:var(--tx)"></label>`+
         liRow('米家',mijiaVal,'st-mijia',true)+
         liRow('其他平台与局域网',otherVal,'st-other',true)+
       `</div>`+
@@ -1383,10 +1384,26 @@ function renderSettings(){
         liRow('设备角色',cfg.gateway_mode?'蓝牙网关':'遥控器','st-role',true)+
         liRow('设备地址',ip,'',false)+
       `</div>`+
-      `<p class="status">休眠时短按任意键唤醒；无论 Wi-Fi 或蓝牙模式，长按中间键 3 秒都会打开 Wi-Fi（${esc(cfg.setup_ssid||'LumaAir-*')} 热点）。</p>`,
+      `<p class="status" id="st-main-msg">长按按键 1 三秒开启 3 分钟蓝牙快速发现；长按按键 2 三秒开启 Wi-Fi 配网热点（${esc(cfg.setup_ssid||'LumaAir-*')}）；长按按键 3 查看电量。</p>`,
       null);
     $('st-wifi').onclick=()=>{sheetCtx.sub='wifi';renderSettings();if(!wifiList.length)startWifiScan(false);};
     $('st-radio').onclick=()=>{sheetCtx.sub='radio';renderSettings();};
+    const qd=$('st-quick-disc');
+    if(qd)qd.onchange=async()=>{
+      const nextVal=qd.checked;
+      const msg=nextVal
+        ?'永久开启蓝牙快速发现会阻止设备进入深度睡眠，大幅降低电池续航（约 1–2 周）。日常推荐保持关闭，需要连接鸿蒙 App 时直接长按按键 1 三秒（双色双闪）临时开启。保存后设备会重启，确认永久开启？'
+        :'关闭永久蓝牙快速发现后，拔掉 USB 将进入深度睡眠极致省电，仍会每小时记录超长电量日志；需要连接鸿蒙 App 时长按按键 1 三秒即可临时开启。保存后设备会重启，确认关闭？';
+      if(!confirm(msg)){qd.checked=!nextVal;return;}
+      qd.disabled=true;
+      setMsg('st-main-msg','正在保存蓝牙快速发现设置并重启设备…');
+      try{
+        await api('/api/config/radio',{ble_telemetry:nextVal});
+        bundle.config.ble_telemetry=nextVal;
+        setMsg('st-main-msg',nextVal?'已开启蓝牙快速发现，设备正在重启…':'已关闭蓝牙快速发现，设备正在重启…',false,true);
+        setTimeout(()=>location.reload(),6500);
+      }catch(e){qd.checked=!nextVal;qd.disabled=false;setMsg('st-main-msg',e.message,true);}
+    };
     $('st-mijia').onclick=()=>{sheetCtx.sub='mijia';renderSettings();};
     $('st-other').onclick=()=>{sheetCtx.sub='other';renderSettings();};
     $('st-name').onclick=()=>{sheetCtx.sub='name';renderSettings();$('dev-name-in')?.focus();};
@@ -1416,8 +1433,8 @@ function renderSettings(){
         `<p class="desc" style="margin:10px 0 0" id="rad-desc">${isBle?'蓝牙模式通过 BTHome 广播发给网关，平时关闭 Wi-Fi 极致省电。':'Wi-Fi 模式支持米家云直连、Home Assistant、MQTT 与局域网直控，可按需开启蓝牙状态上报。'}</p>`+
       `</div>`+
       `<div class="card" id="rad-telem-card"${isBle?' hidden':''}>`+
-        `<label class="li" style="cursor:pointer"><span>Wi-Fi 模式下开启蓝牙状态上报</span><input type="checkbox" id="rad-telem"${isTelem?' checked':''} style="width:22px;height:22px;accent-color:var(--tx)"></label>`+
-        `<div class="li" style="min-height:auto;padding-top:10px;padding-bottom:12px"><span style="font-size:13px;line-height:19px;color:var(--sub)">开启后通过低功耗蓝牙广播向网关持续上报电量、在线状态与信号强度，并支持网关远程唤醒 Wi-Fi。蓝牙本身功耗较低，但待机轻睡眠比例会略微下降（约 95% → 88%）且常驻约 35 KB 内存；使用 HA / 局域网直控可放心开启，若需米家云端 HTTPS 或在线固件更新建议先关闭。</span></div>`+
+        `<label class="li" style="cursor:pointer"><span>永久开启蓝牙快速发现（不推荐）</span><input type="checkbox" id="rad-telem"${isTelem?' checked':''} style="width:22px;height:22px;accent-color:var(--tx)"></label>`+
+        `<div class="li" style="min-height:auto;padding-top:10px;padding-bottom:12px"><span style="font-size:13px;line-height:19px;color:var(--sub)">永久开启会阻止设备进入深度睡眠，因主板无外部 32 kHz 晶振，续航会大幅缩短至约 1–2 周。日常建议保持关闭（深度睡眠 + 每小时记录超长电量日志），需要连接鸿蒙 App 时<b>长按按键 1 三秒</b>（双色双闪）临时开启 3 分钟发现窗口，超时自动回到深度睡眠。</span></div>`+
       `</div>`+
       `<div class="notice">无论切到哪种模式，<b>单独长按中间键 3 秒</b>都会立即打开 Wi-Fi 与管理热点，随时可回到本页面切换回来。</div>`+
       `<button type="button" class="primary" id="rad-save">保存设置并重启</button>`+
@@ -1836,17 +1853,17 @@ function renderSettings(){
         `</div>`+
       `</details>`+
 
-      /* 24-Hour Battery Curve & Health */
+      /* Long-term Battery Curve & Health */
       `<div class="batt-card" id="batt-card">`+
-        `<div class="batt-head"><strong>最近 24 小时电量</strong><span id="batt-sum">读取中…</span></div>`+
+        `<div class="batt-head"><strong>电量历史曲线</strong><span id="batt-sum">读取中…</span></div>`+
         `<div class="batt-stats">`+
           `<div class="batt-stat"><span>实时电压 / 状态</span><strong>${st.battery_mv_smooth?(st.battery_mv_smooth/1000).toFixed(2)+' V':'—'} · ${esc(st.charge_state==='charging'?'充电中':st.charge_state==='full'?'已充满':st.charge_state==='discharging'?'放电中':'—')}</strong></div>`+
           `<div class="batt-stat"><span>累计循环 / 容量</span><strong>${typeof st.battery_cycles_x10==='number'?(st.battery_cycles_x10/10).toFixed(1)+' 次':'—'} · ${st.battery_capacity_mah||900} mAh</strong></div>`+
         `</div>`+
-        `<svg id="batt-svg" class="trend-svg" viewBox="0 0 640 160" preserveAspectRatio="none" role="img" aria-label="最近 24 小时电量曲线"></svg>`+
-        `<div class="trend-axis"><span>24h 前</span><span>18h</span><span>12h</span><span>6h</span><span>现在</span></div>`+
-        `<p class="desc" id="batt-note" style="margin:8px 0 0;font-size:12px;line-height:18px">每 15 分钟记录一点，重启保留；浅绿背景为充电时段，空白段为缺测${st.battery_full_mv>0?`；本机满电锚点 ${(st.battery_full_mv/1000).toFixed(2)} V`:''}。</p>`+
-        `<a class="second" href="/api/diagnostics.csv" download="luma-air-diagnostics.csv" style="min-height:42px;font-size:14px;margin-top:8px">下载 48 小时电源诊断 CSV</a>`+
+        `<svg id="batt-svg" class="trend-svg" viewBox="0 0 640 160" preserveAspectRatio="none" role="img" aria-label="电量历史曲线"></svg>`+
+        `<div class="trend-axis" id="batt-axis"><span>24h 前</span><span>18h</span><span>12h</span><span>6h</span><span>现在</span></div>`+
+        `<p class="desc" id="batt-note" style="margin:8px 0 0;font-size:12px;line-height:18px">浅睡每 30 分钟、深睡每 1 小时自动记录并保留跨重启；浅绿背景为充电时段，空白段为缺测${st.battery_full_mv>0?`；本机满电锚点 ${(st.battery_full_mv/1000).toFixed(2)} V`:''}。</p>`+
+        `<a class="second" href="/api/diagnostics.csv" download="luma-air-diagnostics.csv" style="min-height:42px;font-size:14px;margin-top:8px">下载完整电源诊断 CSV</a>`+
       `</div>`+
 
       `<p class="status" id="led-st" role="status">拖动红/黄绿上限时，双灯会按当前配比同步亮起预览。</p>`+
@@ -2102,7 +2119,17 @@ function renderSettings(){
         `<p class="status" style="margin-top:4px">${Number(onl.progress||0)}%${onl.total?` · ${Math.round((onl.downloaded||0)/1024)} / ${Math.round(onl.total/1024)} KB`:''}</p>`+
       `</div>`;
     }else{
-      if(otaCheck&&otaCheck.ok){
+      if(o.partition_upgrade_needed){
+        h+=`<div class="notice">当前设备仍使用旧版分区表（日志暂存 NVS）。如需启用 128 KB 独立超长日志分区，请连接 USB 并下载最新固件刷入（会保留全部 Wi-Fi 与生态配置）。</div>`;
+      }
+      const needUsb=!!((otaCheck&&otaCheck.requires_usb)||onl.requires_usb);
+      const usbReason=(otaCheck&&otaCheck.usb_reason)||onl.usb_reason||'当前更新无法通过 Wi-Fi OTA 完整刷入，请连接 USB 并下载最新固件刷入。';
+      const usbUrl=(otaCheck&&otaCheck.usb_url)||onl.usb_url||'';
+      if(needUsb){
+        h+=`<div class="notice"><b>需通过 USB 更新</b><br>${esc(usbReason)}`+
+          (usbUrl?`<br><a href="${esc(usbUrl)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">下载最新固件 / 打开 USB 刷机指南</a>`:'')+`</div>`;
+        h+=`<button type="button" class="second" id="ota-check-btn">重新检查线上更新</button>`;
+      }else if(otaCheck&&otaCheck.ok){
         if(otaCheck.update_available){
           h+=`<div class="notice">发现适用于 <b>Luma Air</b> 的新版本 <b>${esc(otaCheck.latest)}</b>`+
             (otaCheck.size?`（${Math.round(otaCheck.size/1024)} KB）`:'')+
@@ -2116,12 +2143,12 @@ function renderSettings(){
       }else{
         h+=`<button type="button" class="primary" id="ota-check-btn">检查线上更新</button>`;
       }
-      if(onl.state==='error'&&onl.error){
+      if(!needUsb&&onl.state==='error'&&onl.error){
         h+=`<p class="status err" id="ota-st" role="status">${esc(onl.error)}</p>`;
-      }else if(otaCheck&&!otaCheck.ok&&otaCheck.error){
+      }else if(!needUsb&&otaCheck&&!otaCheck.ok&&otaCheck.error){
         h+=`<p class="status err" id="ota-st" role="status">${esc(otaCheck.error)}</p>`;
-      }else{
-        h+=`<p class="status" id="ota-st" role="status">仅接受 Luma Air 专属清单并强制校验 SHA-256。</p>`;
+      }else if(!needUsb){
+        h+=`<p class="status" id="ota-st" role="status">仅接受 Luma Air 专属清单并强制校验 SHA-256；若更新涉及分区变更会提示改用 USB 刷入。</p>`;
       }
       h+=`<details class="fold"><summary>本地文件更新</summary>`+
         `<p class="desc" style="margin-top:8px">也可以选择本地 .bin 固件文件手动更新（仅支持 Luma Air 消费版固件）。</p>`+
@@ -2292,17 +2319,29 @@ function buildSimpleFrames(s){
   f.push([3000,0,0]);return f;
 }
 
+function fmtSpanTick(ageMin,spanMin){
+  if(ageMin<=0)return '现在';
+  if(spanMin>48*60){const d=ageMin/1440;return d>=1?`${d>=10?Math.round(d):d.toFixed(1).replace(/\.0$/,'')}天前`:`${Math.round(ageMin/60)}h前`;}
+  return `${Math.round(ageMin/60)}h前`;
+}
 function battStateName(s){return s===2?'充电中':s===3?'已充满':s===4?'充电异常':s===1?'放电中':'未知';}
-function drawBatteryTrend(samples,intervalMin){
+function drawBatteryTrend(samples,intervalMin,spanHint){
   const svgEl=$('batt-svg');if(!svgEl)return;
-  const W=640,H=160,PAD=10,span=24*60,ns='http://www.w3.org/2000/svg';
+  const pts=samples.map(([age,pct,st])=>({age,pct,st})).sort((a,b)=>b.age-a.age);
+  const maxAge=pts.length?pts[0].age:0;
+  const span=Math.max(24*60,spanHint||0,maxAge);
+  const axis=$('batt-axis');
+  if(axis){
+    const ticks=[span,span*0.75,span*0.5,span*0.25,0].map(a=>`<span>${fmtSpanTick(a,span)}</span>`).join('');
+    axis.innerHTML=ticks;
+  }
+  const W=640,H=160,PAD=10,ns='http://www.w3.org/2000/svg';
   const x=age=>W-(Math.min(age,span)/span)*W;
   const y=pct=>PAD+(1-pct/100)*(H-PAD*2);
   const nodes=[];
   const add=(tag,attrs)=>{const n=document.createElementNS(ns,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,v);nodes.push(n);return n;};
   [0,50,100].forEach(p=>add('line',{x1:0,y1:y(p),x2:W,y2:y(p),class:'trend-grid'}));
-  const pts=samples.map(([age,pct,st])=>({age,pct,st})).sort((a,b)=>b.age-a.age);
-  const gap=intervalMin*1.5;
+  const gap=Math.max((intervalMin||30)*3,Math.round(span/20),180);
   for(let i=0;i+1<pts.length;i++){
     const c=pts[i],nx=pts[i+1];
     if((c.st!==2&&c.st!==3)||c.age-nx.age>gap||c.pct===255||nx.pct===255)continue;
@@ -2331,12 +2370,16 @@ async function loadBatteryTrend(){
   try{
     const d=await api('/api/battery/history');
     const samples=(Array.isArray(d.samples)?d.samples:[]).filter(a=>Array.isArray(a)&&a.length===3);
-    drawBatteryTrend(samples,d.interval_min||15);
+    drawBatteryTrend(samples,d.interval_min||30,d.span_min||0);
     const valid=samples.filter(a=>a[1]!==255);
     const last=valid[valid.length-1];
-    sum.textContent=last?`${last[1]}% · ${battStateName(last[2])}（${valid.length} 点）`:'暂无足够样本';
+    const total=typeof d.total_samples==='number'&&d.total_samples>valid.length?d.total_samples:valid.length;
+    sum.textContent=last?`${last[1]}% · ${battStateName(last[2])}（${total} 条）`:'暂无足够样本';
     const note=$('batt-note');
-    if(note&&d.time_uncertain)note.textContent='历史已保留（部分断电间隔为近似时间轴）；浅绿背景为充电时段，空白段为缺测。';
+    if(note){
+      const storeTxt=d.storage==='flash'?'独立 Flash 环形分区':'NVS 兼容存储';
+      note.textContent=`存储：${storeTxt}${d.time_uncertain?'（部分断电间隔为近似时间轴）':''}；浅绿背景为充电时段，空白段为缺测。`;
+    }
   }catch(e){sum.textContent='读取失败';}
 }
 async function loadLocalSlots(){
