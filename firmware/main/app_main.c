@@ -24,6 +24,7 @@
 #endif
 #include "esp_pm.h"
 #include "esp_sleep.h"
+#include "esp_rom_sys.h"
 #include "air_wake_policy.h"
 #include "air_power_policy.h"
 #include "bootloader_random.h"
@@ -3333,6 +3334,17 @@ static void battery_reserve_sleep(void)
 
 static void reenter_idle_deep_sleep(void)
 {
+    /* Re-configure button GPIOs as pulled-up inputs before re-entering low-level
+       deep-sleep wakeup (timer wakes bypass init_board_gpio()). If a button is
+       already being pressed at this exact moment, abort sleep and handle it. */
+    init_board_gpio();
+    esp_rom_delay_us(500);
+    for (int i = 0; i < 3; ++i) {
+        if (gpio_get_level(s_key_gpio[i]) == 0) {
+            s_deep_wake_key = i;
+            return;
+        }
+    }
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     air_battery_hold_charge_for_deep_sleep();
     const uint64_t key_mask = (1ULL << AIR_GPIO_KEY1) |
@@ -3392,7 +3404,7 @@ void app_main(void)
             ++s_deep_rtc.total_sleep_min;
             ++s_deep_rtc.since_sample_min;
             ++s_deep_rtc.pending_discharge_min;
-            if (!air_battery_fast_external_power()) {
+            if (!air_battery_fast_external_power(!s_deep_rtc.charge_enabled)) {
                 if (s_deep_rtc.since_sample_min >= AIR_DEEP_LOG_INTERVAL_MIN) {
                     int mv = -1;
                     bool got_mv = air_battery_quick_sample_mv(&mv);
@@ -3451,6 +3463,11 @@ void app_main(void)
         }
     }
     ESP_LOGI(TAG, "Luma Air setup firmware");
+    if (idle_deep_wake) {
+        ESP_LOGI(TAG, "idle deep wake: cause=%d key=%d sleep_min=%lu samples=%u",
+                 (int)esp_sleep_get_wakeup_cause(), s_deep_wake_key,
+                 (unsigned long)s_deep_rtc.total_sleep_min, (unsigned)s_deep_rtc.count);
+    }
     esp_pm_config_t initial_pm = {.max_freq_mhz = 160, .min_freq_mhz = 40, .light_sleep_enable = false};
     ESP_ERROR_CHECK(esp_pm_configure(&initial_pm));
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
@@ -3499,7 +3516,7 @@ void app_main(void)
     bool reserve_wake = s_battery_reserve && esp_reset_reason() == ESP_RST_DEEPSLEEP;
     /* The ADC divider and charger pins need time to settle. With CE off, a
        reserve wake gives USB data hosts extra time to start sending SOF. */
-    vTaskDelay(pdMS_TO_TICKS(idle_deep_wake ? 20 : (reserve_wake && !charge_enabled ? 1000 : 250)));
+    vTaskDelay(pdMS_TO_TICKS(idle_deep_wake ? 30 : (reserve_wake && !charge_enabled ? 1000 : 250)));
     if (air_batt_boot_protect(reserve_wake, air_battery_external_power(), -1)) battery_reserve_sleep();
     s_battery_reserve = false;
     bool critical_boot = air_battery_boot_critical();

@@ -58,7 +58,7 @@ typedef struct {
    its own after this. */
 esp_err_t air_battery_start(bool charge_enabled);
 bool air_battery_external_power(void);
-bool air_battery_fast_external_power(void);
+bool air_battery_fast_external_power(bool check_usb_jtag);
 bool air_battery_quick_sample_mv(int *out_mv);
 void air_battery_record_deep_sleep(uint32_t elapsed_min, int last_mv, int last_soc);
 void air_battery_seed_rtc_soc(int saved_soc, int saved_mv, uint8_t saved_state);

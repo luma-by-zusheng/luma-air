@@ -10,6 +10,7 @@
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -326,7 +327,7 @@ bool air_battery_external_power(void)
            gpio_get_level(AIR_GPIO_CHG_STDBY_N) == 0;
 }
 
-bool air_battery_fast_external_power(void)
+bool air_battery_fast_external_power(bool check_usb_jtag)
 {
     gpio_config_t status = {
         .pin_bit_mask = (1ULL << AIR_GPIO_CHG_CHRG_N) | (1ULL << AIR_GPIO_CHG_STDBY_N),
@@ -335,8 +336,21 @@ bool air_battery_fast_external_power(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
     gpio_config(&status);
-    vTaskDelay(pdMS_TO_TICKS(5));
-    return air_battery_external_power();
+    /* Deterministic settle delay independent of CONFIG_FREERTOS_HZ
+       (pdMS_TO_TICKS(5) truncates to 0 ticks at 100 Hz). */
+    esp_rom_delay_us(2000);
+    if (gpio_get_level(AIR_GPIO_CHG_CHRG_N) == 0 ||
+        gpio_get_level(AIR_GPIO_CHG_STDBY_N) == 0) {
+        return true;
+    }
+    if (!check_usb_jtag) return false;
+    /* Only when charging is disabled (CE=LOW -> /CHRG and /STDBY are high-Z)
+       do we fall back to USB-Serial-JTAG SOF detection. ESP-IDF initializes
+       usb_serial_jtag_is_connected() to true until at least
+       (ALLOWED_NO_SOF_TICKS + 1) FreeRTOS ticks elapse without SOF, so wait
+       at least 50 ms + 3 full ticks before trusting it. */
+    vTaskDelay(pdMS_TO_TICKS(50) + 3);
+    return usb_serial_jtag_is_connected();
 }
 
 bool air_battery_quick_sample_mv(int *out_mv)
@@ -371,7 +385,7 @@ bool air_battery_quick_sample_mv(int *out_mv)
         };
         if (adc_cali_create_scheme_line_fitting(&cal_cfg, &cali) != ESP_OK) cali = NULL;
 #endif
-        vTaskDelay(pdMS_TO_TICKS(5));
+        esp_rom_delay_us(5000);
         int sum = 0;
         for (int i = 0; i < AIR_BATT_SAMPLES; ++i) {
             int value = 0;
