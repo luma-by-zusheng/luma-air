@@ -4,7 +4,7 @@
 
 **Three physical keys. Your lights and smart-home scenes, right at hand.**
 
-[Official Website](https://luma.zusheng.cc/air/) · [Web Serial Flasher](https://luma.zusheng.cc/air/flash/) · [Releases](https://github.com/luma-by-zusheng/luma-air/releases) · [Creator — zusheng.cc](https://zusheng.cc)
+[Official Website](https://luma.zusheng.cc/air/) · [Web Serial Flasher](https://luma.zusheng.cc/air/flash/) · [Releases](https://github.com/luma-by-zusheng/luma-air/releases) · [Changelog](./CHANGELOG.md) · [Creator — zusheng.cc](https://zusheng.cc)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -47,6 +47,7 @@ luma-air/
 ├── enclosure/      # Ready-to-print Bambu/Orca 3MF + standalone STL meshes & assembly guide
 ├── docs/           # Flashing, setup & dual-role switching, physical combos & LED semantics
 ├── assets/         # Product photography renders
+├── CHANGELOG.md    # Release history (English & CHANGELOG.zh-CN.md)
 └── LICENSE         # Personal DIY non-commercial dual license
 ```
 

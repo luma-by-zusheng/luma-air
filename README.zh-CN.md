@@ -4,7 +4,7 @@
 
 **三颗实体按键，把常用的灯光与智能家居场景留在手边。**
 
-[官方产品页](https://luma.zusheng.cc/air/) · [网页一键刷机](https://luma.zusheng.cc/air/flash/) · [固件发行版](https://github.com/luma-by-zusheng/luma-air/releases) · [作者主页 zusheng.cc](https://zusheng.cc)
+[官方产品页](https://luma.zusheng.cc/air/) · [网页一键刷机](https://luma.zusheng.cc/air/flash/) · [固件发行版](https://github.com/luma-by-zusheng/luma-air/releases) · [更新日志](./CHANGELOG.zh-CN.md) · [作者主页 zusheng.cc](https://zusheng.cc)
 
 [English](./README.md) | **简体中文**
 
@@ -45,9 +45,10 @@ luma-air/
 ├── firmware/       # 自包含 ESP-IDF 5.5 统一固件（遥控器 + 可切换 BLE 网关）
 ├── hardware/       # 立创 EDA 专业版 PCB 源码、原理图 PDF、Gerber、嘉立创 BOM/CPL、PCBA STEP
 ├── enclosure/      # 3D 打印外壳（完整分盘 .3mf + 各零件独立 .stl 与装机指南）
-├── docs/           # 刷机指南、配网与双角色切换、按键与灯效说明
-├── assets/         # 产品渲染图
-└── LICENSE         # 个人 DIY 非商用双协议说明
+├── docs/              # 刷机指南、配网与双角色切换、按键与灯效说明
+├── assets/            # 产品渲染图
+├── CHANGELOG.zh-CN.md # 中英双语版本更新日志（同步维护 CHANGELOG.md）
+└── LICENSE            # 个人 DIY 非商用双协议说明
 ```
 
 ---
