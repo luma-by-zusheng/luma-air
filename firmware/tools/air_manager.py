@@ -5,7 +5,7 @@
 模式切换；wake 子命令可唤醒 Wi-Fi。Python 3.10+ 与 pyserial 用于串口；构建/刷写还需 ESP-IDF，
 支持 esptool 4.x/5.x。默认只刷应用并核对分区表，不提供擦除或 eFuse 操作。
 本机备注不修改固件、BLE 或 HA 名称；启动工具不会写入设备。
-使用说明及实板验证边界见仓库 README.md 的“USB 管理工具”。
+使用说明见 firmware/README.md 与 docs/flashing.md。
 """
 from __future__ import annotations
 
@@ -282,6 +282,26 @@ def build_directory(settings: Settings) -> Path:
     return path
 
 
+PRODUCT_DEFAULTS = (
+    "CONFIG_LUMA_WIFI_PRODUCT=y",
+    "CONFIG_BT_ENABLED=y",
+    "CONFIG_BT_NIMBLE_ROLE_CENTRAL=y",
+    "CONFIG_BT_NIMBLE_ROLE_OBSERVER=y",
+    "CONFIG_BT_CTRL_BLE_SCAN=y",
+    "CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=12",
+    "CONFIG_BT_NIMBLE_TRANSPORT_EVT_DISCARD_COUNT=4",
+    "CONFIG_MQTT_SKIP_PUBLISH_IF_DISCONNECTED=y",
+    "CONFIG_MQTT_OUTBOX_EXPIRED_TIMEOUT_MS=30000",
+    "CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y",
+    "CONFIG_BT_NIMBLE_NVS_PERSIST=y",
+    "CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION=y",
+    "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y",
+    "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=n",
+    "CONFIG_LOG_DEFAULT_LEVEL_WARN=y",
+    "CONFIG_LOG_DEFAULT_LEVEL=2",
+)
+
+
 def build(settings: Settings, tools: Toolchain):
     output = build_directory(settings)
     dev = settings.data.get("dev_config", "")
@@ -289,8 +309,14 @@ def build(settings: Settings, tools: Toolchain):
         dev_path = Path(dev).expanduser()
         dev = str((dev_path if dev_path.is_absolute() else PROJECT / dev_path).resolve(strict=True))
         print("这是含本地开发配置的构建；请勿将该固件发布给其他用户。")
+    output.mkdir(parents=True, exist_ok=True)
+    defaults_file = output / "luma.defaults"
+    base_defaults = (PROJECT / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
+    defaults_file.write_text("\n".join([*base_defaults, *PRODUCT_DEFAULTS]) + "\n", encoding="utf-8")
     args = ["python", str(tools.idf_path() / "tools/idf.py"), "-B", str(output),
-            "-D", f"SDKCONFIG={output / 'sdkconfig'}", "-D", f"AIR_DEV_CONFIG={dev}", "build"]
+            "-D", f"SDKCONFIG={output / 'sdkconfig'}",
+            "-D", f"SDKCONFIG_DEFAULTS={defaults_file.as_posix()}",
+            "-D", f"AIR_DEV_CONFIG={dev}", "build"]
     print(f"构建目录：{output}")
     tools.run(args)
     print("构建完成。未执行刷写。")
