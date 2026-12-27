@@ -1,5 +1,6 @@
 #include "air_mqtt.h"
 #include "air_event.h"
+#include "air_evtlog.h"
 #include "air_ha.h"
 #include "air_battery.h"
 #include "air_battery_mqtt.h"
@@ -190,6 +191,8 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_retry_delay_ms = 0;
         s_retry_failures = 0;
         ESP_LOGI(TAG, "broker connected");
+        air_evtlog_record_dedup(60000u, AIR_EVT_CAT_NET, AIR_EVT_NET_MQTT_STATE, AIR_EVT_LVL_INFO,
+                                0, 0, 1, 0, 0, 0, 0, "mqtt_conn");
         esp_mqtt_client_subscribe(s_client, "homeassistant/status", 0);
         publish_discovery();
     } else if (id == MQTT_EVENT_DISCONNECTED) {
@@ -199,6 +202,8 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         portEXIT_CRITICAL(&s_feedback_lock);
         if (strcmp(s_state, "connected") == 0) s_state = "disconnected";
         ESP_LOGW(TAG, "broker disconnected");
+        air_evtlog_record_dedup(60000u, AIR_EVT_CAT_NET, AIR_EVT_NET_MQTT_STATE, AIR_EVT_LVL_WARN,
+                                0, 0, 0, 0, 0, 0, 0, "mqtt_disc");
     } else if (id == MQTT_EVENT_DATA && event->topic_len == 20 &&
                memcmp(event->topic, "homeassistant/status", 20) == 0 &&
                event->data_len == 6 && memcmp(event->data, "online", 6) == 0) {
@@ -351,11 +356,17 @@ static void key_worker(void *unused)
     mqtt_key_t event;
     for (;;) {
         if (xQueueReceive(s_keys, &event, portMAX_DELAY) != pdTRUE) continue;
+        uint16_t trace = air_evtlog_trace_for_feedback(event.feedback);
+        int16_t kg = (int16_t)((event.key + 1) * 10 + (int)event.gesture);
         portENTER_CRITICAL(&s_feedback_lock);
         bool current = s_connected && event.generation == s_connection_generation;
         portEXIT_CRITICAL(&s_feedback_lock);
         if (!current || !air_event_current(&event.identity) || air_ha_route() != AIR_ROUTE_MQTT) {
             air_led_finish(event.feedback, AIR_LED_RESULT_FAILED);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_WARN,
+                              trace, 0, kg, (int16_t)(AIR_ROUTE_MQTT * 100 + AIR_LED_RESULT_FAILED),
+                              0, 0, 0, !current ? AIR_ACT_RES_WIFI_OFFLINE : AIR_ACT_RES_EXPIRED,
+                              "mqtt_skip");
             air_network_work_end();
             continue;
         }
@@ -386,7 +397,14 @@ static void key_worker(void *unused)
         int result = len > 0 && len < 1500
             ? esp_mqtt_client_publish(s_client, s_event_topic, payload, len, 0, 0) : -1;
         free(payload); free(actions);
-        air_led_finish(event.feedback, result < 0 ? AIR_LED_RESULT_UNCERTAIN : AIR_LED_RESULT_SENT);
+        air_led_result_t led_res = result < 0 ? AIR_LED_RESULT_UNCERTAIN : AIR_LED_RESULT_SENT;
+        air_led_finish(event.feedback, led_res);
+        air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE,
+                          result < 0 ? AIR_EVT_LVL_ERR : AIR_EVT_LVL_INFO,
+                          trace, 0, kg, (int16_t)(AIR_ROUTE_MQTT * 100 + (int)led_res),
+                          result < 0 ? result : 0, 0, 0,
+                          result < 0 ? AIR_ACT_RES_DELIVERY_FAIL : AIR_ACT_RES_OK,
+                          result < 0 ? "mqtt_pub_err" : "mqtt_pub_ok");
         air_network_work_end();
     }
 }

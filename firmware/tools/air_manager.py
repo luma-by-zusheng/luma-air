@@ -506,6 +506,33 @@ def firmware_command(device: Device, payload: bytes, marker: bytes, timeout=6):
     raise ManagerError("固件没有响应。可能处于下载模式、运行旧固件或串口被占用；未自动复位/重试。")
 
 
+def firmware_block_command(device: Device, payload: bytes, begin_marker: bytes,
+                           end_marker: bytes, timeout=12) -> list[str]:
+    with open_serial(device) as port:
+        port.reset_input_buffer()
+        port.write(payload + b"\n")
+        port.flush()
+        deadline = time.monotonic() + timeout
+        started = False
+        lines: list[str] = []
+        while time.monotonic() < deadline:
+            line = port.readline().strip()
+            if not line:
+                continue
+            if line.startswith(b"AIRCFG:ERR"):
+                raise ManagerError(line.decode("utf-8", "replace"))
+            if line.startswith(begin_marker):
+                started = True
+                lines.append(line.decode("utf-8", "replace"))
+                continue
+            if started:
+                text = line.decode("utf-8", "replace")
+                lines.append(text)
+                if line.startswith(end_marker):
+                    return lines
+    raise ManagerError("固件没有返回完整日志块。可能处于下载模式、运行旧固件或串口被占用。")
+
+
 def monitor(device: Device):
     print("串口监视中，Ctrl+C 返回；不保存日志文件、不自动复位。")
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -670,6 +697,7 @@ def main(argv=None):
   python air_manager.py scan --esp-only  仅枚举，不打开设备
   python air_manager.py scan --vid 303A --pid 1001
   python air_manager.py status --port COM4
+  python air_manager.py events --port COM4 --limit 80
   python air_manager.py wake --port COM4  唤醒已休眠的 Wi-Fi
   python air_manager.py flash --port /dev/cu.usbmodem101 --build
 
@@ -691,9 +719,11 @@ macOS 用 python3；默认独立构建目录 build-manager，不复用开发固�
     sub.add_parser("build", help="仅构建，不刷写")
     sub.add_parser("doctor", help="工具链诊断，不连接设备")
     sub.add_parser("configure", help="工具链与构建设置")
-    for command in ("status", "wake", "monitor", "info", "download", "reboot", "flash", "rename"):
+    for command in ("status", "events", "wake", "monitor", "info", "download", "reboot", "flash", "rename"):
         item = sub.add_parser(command)
         item.add_argument("--port", help="COM4 或 /dev/cu.usbmodem...")
+        if command == "events":
+            item.add_argument("--limit", type=int, default=80, help="导出最近 N 条黑匣子事件（0 表示全部）")
         if command == "flash":
             item.add_argument("--full", action="store_true", help="写 bootloader/分区表/应用；仍需交互确认")
             item.add_argument("--build", action="store_true", help="刷写前先构建")
@@ -722,6 +752,10 @@ macOS 用 python3；默认独立构建目录 build-manager，不复用开发固�
             device = select_device(settings, args.port)
             if args.command == "status":
                 print(firmware_command(device, b"STATUS", b"AIRCFG:STATUS"))
+            elif args.command == "events":
+                cmd = b"EVENTS ALL" if args.limit <= 0 else f"EVENTS {args.limit}".encode("ascii")
+                for line in firmware_block_command(device, cmd, b"AIREVT:BEGIN", b"AIREVT:END", timeout=15):
+                    print(line)
             elif args.command == "wake":
                 print(firmware_command(device, b"WAKE", b"AIRCFG:WAKE_PENDING"))
             elif args.command == "monitor":

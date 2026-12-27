@@ -69,9 +69,11 @@ static void status_set(const char *state, uint8_t progress, uint32_t downloaded,
 
 uint8_t air_ota_partition_schema(void)
 {
-    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "airlog") != NULL
-               ? AIR_PARTITION_SCHEMA_VERSION
-               : 1u;
+    bool has_airlog = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "airlog") != NULL;
+    bool has_airevt = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "airevt") != NULL;
+    bool has_coredump = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL) != NULL;
+    if (has_airlog && has_airevt && has_coredump) return AIR_PARTITION_SCHEMA_VERSION;
+    return has_airlog ? 2u : 1u;
 }
 
 void air_ota_online_init(void)

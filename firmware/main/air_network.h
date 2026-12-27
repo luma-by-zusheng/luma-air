@@ -59,3 +59,7 @@ typedef struct {
     uint32_t retry_remaining_ms;
 } air_network_retry_status_t;
 void air_network_retry_status(air_network_retry_status_t *out);
+
+/* Parse an HTTP Date header ("Sun, 28 Dec 2026 02:30:00 GMT") and sync the
+ * system wall clock via settimeofday() when SNTP has not synced yet. */
+bool air_network_sync_clock_from_http_date(const char *http_date, const char *source);

@@ -5,6 +5,7 @@
 
 #include "air_mijia_crypto.h"
 #include "air_event.h"
+#include "air_evtlog.h"
 #include "air_led.h"
 #include "air_network.h"
 
@@ -118,6 +119,16 @@ static uint32_t s_target_fetched_ms;
  * holding s_http_lock so memory/page-limit failures stay distinct from
  * network/auth failures without changing every API call's signature. */
 static esp_err_t s_api_last_err = ESP_ERR_INVALID_STATE;
+typedef struct {
+    int16_t  http_status;
+    int32_t  api_code;
+    int32_t  esp_err;
+    uint8_t  res_enum;
+    bool     token_refreshed;
+    bool     has_res_bool;
+    bool     res_bool;
+} mijia_call_diag_t;
+static mijia_call_diag_t s_last_diag;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -157,6 +168,9 @@ static int64_t days_from_civil(int y, unsigned m, unsigned d)
 static void sync_clock_from_http_date(const char *val)
 {
     if (!val) return;
+    /* Also feed the global system wall clock so SNTP-less or UDP/123-blocked
+     * networks get valid time(NULL) immediately from Xiaomi HTTP headers. */
+    (void)air_network_sync_clock_from_http_date(val, "mijia_hdr");
     /* Format: "Sun, 13 Dec 2026 08:30:00 GMT" */
     const char *comma = strchr(val, ',');
     if (!comma) return;
@@ -557,11 +571,15 @@ static bool follow_sts_callback_locked(const char *start_url, const char *ua,
 /* Refresh serviceToken & ssecurity using saved passToken. Caller must hold s_http_lock. */
 static bool refresh_token_http_locked(void)
 {
+    uint32_t t0 = now_ms();
     char ua[320], cookie[1024];
     xSemaphoreTake(s_lock, portMAX_DELAY);
     ensure_identity_locked();
     if (!s_cfg.pass_token[0] || !s_cfg.user_id[0]) {
         xSemaphoreGive(s_lock);
+        air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_TOKEN_REF, AIR_EVT_LVL_ERR,
+                          0, 0, 0, 0, ESP_ERR_INVALID_STATE, 0, 0, AIR_ACT_RES_REFRESH_FAIL,
+                          "no_passtoken");
         return false;
     }
     snprintf(ua, sizeof(ua), "%s", s_cfg.ua);
@@ -577,23 +595,49 @@ static bool refresh_token_http_locked(void)
         "https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=mijia&_locale=zh_CN",
         HTTP_METHOD_GET, ua, cookie, false, NULL, &resp, 4096, NULL, 0,
         MIJIA_HTTP_TIMEOUT_MS, &status);
-    if (err != ESP_OK || status != 200 || !resp) { free(resp); return false; }
+    if (err != ESP_OK || status != 200 || !resp) {
+        free(resp);
+        uint32_t dur = now_ms() - t0;
+        air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_TOKEN_REF, AIR_EVT_LVL_ERR,
+                          0, 0, (int16_t)status, 0, (int32_t)err,
+                          dur > 65535u ? 65535u : (uint16_t)dur, 0, AIR_ACT_RES_REFRESH_FAIL,
+                          "login_http_err");
+        return false;
+    }
 
     cJSON *root = parse_xiaomi_json(resp);
     free(resp);
-    if (!root) return false;
+    if (!root) {
+        uint32_t dur = now_ms() - t0;
+        air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_TOKEN_REF, AIR_EVT_LVL_ERR,
+                          0, 0, (int16_t)status, 0, -1,
+                          dur > 65535u ? 65535u : (uint16_t)dur, 0, AIR_ACT_RES_BAD_JSON,
+                          "login_bad_json");
+        return false;
+    }
     cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "code");
     cJSON *loc = cJSON_GetObjectItemCaseSensitive(root, "location");
     cJSON *ssec = cJSON_GetObjectItemCaseSensitive(root, "ssecurity");
     if (!cJSON_IsNumber(code) || code->valueint != 0 ||
         !cJSON_IsString(loc) || !cJSON_IsString(ssec)) {
+        int32_t cval = cJSON_IsNumber(code) ? code->valueint : -999;
         cJSON_Delete(root);
+        uint32_t dur = now_ms() - t0;
+        air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_TOKEN_REF, AIR_EVT_LVL_ERR,
+                          0, 0, (int16_t)status, 0, cval,
+                          dur > 65535u ? 65535u : (uint16_t)dur, 0, AIR_ACT_RES_REFRESH_FAIL,
+                          "login_code_err");
         return false;
     }
 
     char new_stoken[512] = {0};
     if (!follow_sts_callback_locked(loc->valuestring, ua, new_stoken, sizeof(new_stoken))) {
         cJSON_Delete(root);
+        uint32_t dur = now_ms() - t0;
+        air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_TOKEN_REF, AIR_EVT_LVL_ERR,
+                          0, 0, (int16_t)status, 0, -2,
+                          dur > 65535u ? 65535u : (uint16_t)dur, 0, AIR_ACT_RES_REFRESH_FAIL,
+                          "sts_cb_fail");
         return false;
     }
 
@@ -603,7 +647,41 @@ static bool refresh_token_http_locked(void)
     save_auth_nvs(&s_cfg);
     xSemaphoreGive(s_lock);
     cJSON_Delete(root);
+    uint32_t dur = now_ms() - t0;
     ESP_LOGW(TAG, "refreshed Mijia serviceToken via passToken");
+    air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_TOKEN_REF, AIR_EVT_LVL_INFO,
+                      0, AIR_EVT_FLAG_TOKEN_REFRESH, 200, 0, 0,
+                      dur > 65535u ? 65535u : (uint16_t)dur, 0, AIR_ACT_RES_OK,
+                      "stoken_refreshed");
+    return true;
+}
+
+/* Parse top-level "code" strictly without trusting arbitrary response structure. */
+static bool parse_top_level_code(const char *raw, size_t max_resp_cap, int32_t *code_out)
+{
+    if (!raw || !code_out || raw[0] != '{') return false;
+    if (max_resp_cap <= 4096u) {
+        cJSON *j = cJSON_Parse(raw);
+        if (!cJSON_IsObject(j)) {
+            cJSON_Delete(j);
+            return false;
+        }
+        cJSON *c = cJSON_GetObjectItemCaseSensitive(j, "code");
+        bool ok = cJSON_IsNumber(c);
+        if (ok) *code_out = c->valueint;
+        cJSON_Delete(j);
+        return ok;
+    }
+    /* Large paginated responses (>4 KB) avoid double-buffering via cJSON. */
+    const char *cp = strstr(raw, "\"code\":");
+    if (!cp) return false;
+    cp += 7;
+    while (*cp == ' ' || *cp == '\t') ++cp;
+    char *end = NULL;
+    long v = strtol(cp, &end, 10);
+    if (end == cp || (*end != ',' && *end != '}' && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n'))
+        return false;
+    *code_out = (int32_t)v;
     return true;
 }
 
@@ -613,9 +691,12 @@ static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
                                        size_t max_resp_cap, bool allow_refresh)
 {
     s_api_last_err = ESP_FAIL;
+    memset(&s_last_diag, 0, sizeof(s_last_diag));
+    s_last_diag.res_enum = AIR_ACT_RES_HTTP_ERR;
+
     if (s_clock_offset_ms == 0 && time(NULL) < 1704067200) {
         /* Only sync clock via serviceLogin if SNTP has not synced system time yet. */
-        refresh_token_http_locked();
+        if (refresh_token_http_locked()) s_last_diag.token_refreshed = true;
     }
 
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -639,6 +720,8 @@ static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
         char *form = calloc(1, form_cap);
         if (!form) {
             s_api_last_err = ESP_ERR_NO_MEM;
+            s_last_diag.esp_err = ESP_ERR_NO_MEM;
+            s_last_diag.res_enum = AIR_ACT_RES_OOM;
             return NULL;
         }
         if (!air_mijia_build_enc_form(uri, ssec, nonce, json_data, form, form_cap)) {
@@ -655,12 +738,15 @@ static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
                                        form, &raw, max_resp_cap, NULL, 0,
                                        MIJIA_HTTP_TIMEOUT_MS, &status);
         free(form);
+        s_last_diag.http_status = (int16_t)status;
+        s_last_diag.esp_err = (int32_t)err;
 
         /* Memory exhaustion or a >24 KB page body cannot be fixed by a token
          * refresh; retrying only burns another TLS handshake and hides the
          * real failure from the caller. */
         if (err == ESP_ERR_NO_MEM) {
             s_api_last_err = ESP_ERR_NO_MEM;
+            s_last_diag.res_enum = AIR_ACT_RES_OOM;
             free(raw);
             ESP_LOGW(TAG, "api memory/page overflow uri=%s status=%d; skip token refresh",
                      uri, status);
@@ -677,22 +763,37 @@ static char *mijia_api_post_raw_locked(const char *uri, const char *json_data,
                     ESP_LOGW(TAG, "decrypt failed uri=%s len=%u", uri, (unsigned)raw_len);
                 }
             }
-            if (dec_ok && raw[0] == '{') {
-                const char *cp = strstr(raw, "\"code\":");
-                int code_val = cp ? atoi(cp + 7) : -999;
+            int32_t code_val = -999;
+            if (dec_ok && parse_top_level_code(raw, max_resp_cap, &code_val)) {
+                s_last_diag.api_code = code_val;
                 if (code_val == 0) {
                     s_api_last_err = ESP_OK;
+                    s_last_diag.res_enum = AIR_ACT_RES_OK;
                     return raw;
                 }
-                ESP_LOGW(TAG, "api uri=%s returned code=%d head=%.96s", uri, code_val, raw);
+                s_last_diag.res_enum = AIR_ACT_RES_HTTP_ERR;
+                ESP_LOGW(TAG, "api uri=%s returned code=%ld head=%.96s", uri, (long)code_val, raw);
+            } else {
+                s_last_diag.res_enum = AIR_ACT_RES_BAD_JSON;
+                ESP_LOGW(TAG, "api uri=%s malformed/unparseable response", uri);
             }
             free(raw);
         } else {
+            if (status == 401 || err == ESP_ERR_NOT_SUPPORTED) {
+                s_last_diag.res_enum = AIR_ACT_RES_AUTH_401;
+                if (s_last_diag.http_status == 0) s_last_diag.http_status = 401;
+            } else {
+                s_last_diag.res_enum = AIR_ACT_RES_HTTP_ERR;
+            }
             free(raw);
         }
 
-        if (allow_refresh && attempt == 0 && refresh_token_http_locked()) {
-            continue;
+        if (allow_refresh && attempt == 0) {
+            if (refresh_token_http_locked()) {
+                s_last_diag.token_refreshed = true;
+                continue;
+            }
+            s_last_diag.res_enum = AIR_ACT_RES_REFRESH_FAIL;
         }
         break;
     }
@@ -1856,8 +1957,9 @@ static bool prop_action_once_locked(const char *did, int siid, int piid, const c
 
 /* Executes one action; if a prop action fails and spec_type yields a different (siid, piid),
  * retries with the resolved property and marks *mutated=true so the caller persists it. */
-static bool execute_one_action_locked(cJSON *act, bool *mutated)
+static bool execute_one_action_locked(cJSON *act, bool *mutated, char *tag_out, size_t tag_cap)
 {
+    if (tag_out && tag_cap) tag_out[0] = '\0';
     cJSON *kind = cJSON_GetObjectItemCaseSensitive(act, "kind");
     if (!cJSON_IsString(kind)) return false;
     if (strcmp(kind->valuestring, "scene") == 0) {
@@ -1865,6 +1967,8 @@ static bool execute_one_action_locked(cJSON *act, bool *mutated)
         cJSON *hid = cJSON_GetObjectItemCaseSensitive(act, "home_id");
         cJSON *uid = cJSON_GetObjectItemCaseSensitive(act, "owner_uid");
         if (!cJSON_IsString(sid) || !cJSON_IsString(hid)) return false;
+        size_t slen = strlen(sid->valuestring);
+        const char *stail = slen > 6 ? sid->valuestring + slen - 6 : sid->valuestring;
         int64_t owner = cJSON_IsNumber(uid) ? (int64_t)uid->valuedouble : s_cfg.home_uid;
         char req[256];
         snprintf(req, sizeof(req),
@@ -1874,8 +1978,39 @@ static bool execute_one_action_locked(cJSON *act, bool *mutated)
         cJSON *resp = mijia_api_post_locked(
             "/appgateway/miot/appsceneservice/AppSceneService/NewRunScene",
             req, 2048, true);
-        bool ok = resp != NULL;
-        cJSON_Delete(resp);
+        bool ok = false;
+        const char *rtag = "err";
+        if (resp) {
+            cJSON *res = cJSON_GetObjectItemCaseSensitive(resp, "result");
+            if (cJSON_IsBool(res)) {
+                s_last_diag.has_res_bool = true;
+                s_last_diag.res_bool = cJSON_IsTrue(res);
+                ok = s_last_diag.res_bool;
+                rtag = ok ? "T" : "F";
+                if (!ok) {
+                    s_last_diag.res_enum = AIR_ACT_RES_RESULT_FALSE;
+                    ESP_LOGW(TAG, "NewRunScene sid=..%s returned result=false", stail);
+                }
+            } else if (cJSON_IsObject(res)) {
+                cJSON *rc = cJSON_GetObjectItemCaseSensitive(res, "code");
+                if (cJSON_IsNumber(rc) && rc->valueint != 0) {
+                    s_last_diag.api_code = rc->valueint;
+                    s_last_diag.res_enum = AIR_ACT_RES_RESULT_FALSE;
+                    rtag = "rc";
+                    ok = false;
+                } else {
+                    rtag = "obj";
+                    ok = true;
+                }
+            } else {
+                rtag = res ? "ok" : "nil";
+                ok = true;
+            }
+            cJSON_Delete(resp);
+        }
+        if (tag_out && tag_cap) {
+            snprintf(tag_out, tag_cap, "sc=%s r=%s", stail, rtag);
+        }
         return ok;
     }
     if (strcmp(kind->valuestring, "prop") == 0) {
@@ -1887,8 +2022,13 @@ static bool execute_one_action_locked(cJSON *act, bool *mutated)
         cJSON *ch = cJSON_GetObjectItemCaseSensitive(act, "ch");
         if (!cJSON_IsString(did) || !cJSON_IsNumber(siid) || !cJSON_IsNumber(piid))
             return false;
+        size_t dlen = strlen(did->valuestring);
+        const char *dtail = dlen > 6 ? did->valuestring + dlen - 6 : did->valuestring;
         const char *op_s = cJSON_IsString(op) ? op->valuestring : "toggle";
         int cur_s = siid->valueint, cur_p = piid->valueint;
+        if (tag_out && tag_cap) {
+            snprintf(tag_out, tag_cap, "p=%s %d.%d", dtail, cur_s, cur_p);
+        }
         if (prop_action_once_locked(did->valuestring, cur_s, cur_p, op_s)) return true;
 
         /* Fallback: dynamically resolve real (siid, piid) via miot-spec.org if spec_type is present. */
@@ -1920,8 +2060,14 @@ static void mijia_worker_task(void *unused)
             run_qr_login(ev.qr_gen);
             continue;
         }
-        if (!air_event_fresh(ev.created_ms, now_ms())) {
+        uint16_t trace = air_evtlog_trace_for_feedback(ev.feedback);
+        int16_t kg = (int16_t)((ev.key + 1) * 10 + (int)ev.gesture);
+        uint32_t t0 = now_ms();
+        if (!air_event_fresh(ev.created_ms, t0)) {
             air_led_finish(ev.feedback, AIR_LED_RESULT_FAILED);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_WARN,
+                              trace, 0, kg, (int16_t)(AIR_ROUTE_MIJIA * 100 + AIR_LED_RESULT_FAILED),
+                              0, 0, 0, AIR_ACT_RES_EXPIRED, "mijia_expired");
             continue;
         }
         char *prog = NULL;
@@ -1937,20 +2083,31 @@ static void mijia_worker_task(void *unused)
         if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) == 0) {
             cJSON_Delete(arr);
             air_led_finish(ev.feedback, AIR_LED_RESULT_FAILED);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_WARN,
+                              trace, 0, kg, (int16_t)(AIR_ROUTE_MIJIA * 100 + AIR_LED_RESULT_FAILED),
+                              0, 0, 0, AIR_ACT_RES_EMPTY_PROG, "mijia_empty_prog");
             continue;
         }
         if (!air_network_work_begin()) {
             cJSON_Delete(arr);
             air_led_finish(ev.feedback, AIR_LED_RESULT_FAILED);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_WARN,
+                              trace, 0, kg, (int16_t)(AIR_ROUTE_MIJIA * 100 + AIR_LED_RESULT_FAILED),
+                              0, 0, 0, AIR_ACT_RES_NET_BUSY, "mijia_net_busy");
             continue;
         }
         air_led_wait(ev.feedback);
         bool all_ok = true;
         bool mutated = false;
+        char last_tag[24] = {0};
+        mijia_call_diag_t diag = {0};
         xSemaphoreTake(s_http_lock, portMAX_DELAY);
         cJSON *item = NULL;
         cJSON_ArrayForEach(item, arr) {
-            if (!execute_one_action_locked(item, &mutated)) all_ok = false;
+            char tag[24] = {0};
+            if (!execute_one_action_locked(item, &mutated, tag, sizeof(tag))) all_ok = false;
+            if (tag[0]) snprintf(last_tag, sizeof(last_tag), "%s", tag);
+            diag = s_last_diag;
         }
         xSemaphoreGive(s_http_lock);
         if (mutated) {
@@ -1967,7 +2124,19 @@ static void mijia_worker_task(void *unused)
         }
         cJSON_Delete(arr);
         air_network_work_end();
-        air_led_finish(ev.feedback, all_ok ? AIR_LED_RESULT_CONFIRMED : AIR_LED_RESULT_FAILED);
+        air_led_result_t led_res = all_ok ? AIR_LED_RESULT_CONFIRMED : AIR_LED_RESULT_FAILED;
+        air_led_finish(ev.feedback, led_res);
+        uint32_t dur = now_ms() - t0;
+        int32_t err_out = all_ok ? 0 : (diag.api_code ? diag.api_code : diag.esp_err);
+        uint8_t eflags = diag.token_refreshed ? AIR_EVT_FLAG_TOKEN_REFRESH : 0;
+        air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE,
+                          all_ok ? AIR_EVT_LVL_INFO : AIR_EVT_LVL_ERR,
+                          trace, eflags, kg,
+                          (int16_t)(AIR_ROUTE_MIJIA * 100 + (int)led_res),
+                          err_out, dur > 65535u ? 65535u : (uint16_t)dur,
+                          (uint16_t)(diag.http_status > 0 ? diag.http_status : 0),
+                          (uint16_t)(all_ok ? AIR_ACT_RES_OK : diag.res_enum),
+                          last_tag[0] ? last_tag : "mijia");
     }
 }
 

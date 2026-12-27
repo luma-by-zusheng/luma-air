@@ -1,14 +1,19 @@
 #include "air_network.h"
 #include "air_network_retry.h"
+#include "air_evtlog.h"
 #include "air_lock.h"
 #include "air_product.h"
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdatomic.h>
+#include <sys/time.h>
+#include <time.h>
 
 #include "esp_attr.h"
 #include "esp_event.h"
+#include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
@@ -19,6 +24,7 @@
 #include "ping/ping_sock.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
+#include "freertos/task.h"
 
 
 
@@ -34,6 +40,22 @@ static bool s_sta_wanted;
 static bool s_started;
 static atomic_bool s_sta_connected;
 static bool s_sntp_started;
+static atomic_bool s_sntp_synced;
+static atomic_bool s_http_time_running;
+static int64_t s_http_time_due_us;
+static int64_t s_connect_started_us;
+/* Deferred Flash event log flags so lwIP / sys_evt / ping callbacks never
+   perform SPI Flash writes or mutex waits on small system task stacks. */
+static atomic_bool s_log_sntp_pending;
+static atomic_bool s_log_probe_fail_pending;
+static bool s_log_disconn_pending;
+static int16_t s_log_disconn_reason;
+static bool s_log_disconn_sched;
+static bool s_log_got_ip_pending;
+static uint8_t s_log_got_ip_ch;
+static int16_t s_log_got_ip_rssi;
+static uint16_t s_log_got_ip_ms;
+static char s_log_got_ip_addr[16];
 static int64_t s_retry_at_us;
 static int64_t s_connect_deadline_us;
 static int64_t s_setup_until_us;
@@ -72,6 +94,104 @@ static RTC_DATA_ATTR char s_fast_ssid[33];
 static RTC_DATA_ATTR bool s_fast_valid;
 #define SUSPENDED (1u << 31)
 #define RECOVERING (1u << 30)
+
+/* Howard Hinnant civil-to-days algorithm (UTC). */
+static int64_t days_from_civil(int y, unsigned m, unsigned d)
+{
+    y -= (m <= 2);
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? (unsigned)-3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (int64_t)era * 146097 + (int64_t)doe - 719468;
+}
+
+bool air_network_sync_clock_from_http_date(const char *http_date, const char *source)
+{
+    if (!http_date || !http_date[0]) return false;
+    const char *comma = strchr(http_date, ',');
+    if (!comma) return false;
+    int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+    char mon[8] = {0};
+    if (sscanf(comma + 1, " %d %3s %d %d:%d:%d", &day, mon, &year, &hh, &mm, &ss) != 6)
+        return false;
+    static const char *const months[12] = {
+        "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"
+    };
+    unsigned m = 0;
+    for (unsigned i = 0; i < 12; ++i) {
+        if (strncasecmp(mon, months[i], 3) == 0) { m = i + 1; break; }
+    }
+    if (m == 0 || year < 2024 || year > 2099 || day < 1 || day > 31 ||
+        hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) {
+        return false;
+    }
+    int64_t secs = days_from_civil(year, m, (unsigned)day) * 86400LL +
+                   hh * 3600LL + mm * 60LL + ss;
+    if (secs < 1704067200LL) return false;
+
+    time_t cur = time(NULL);
+    bool was_unset = cur < 1704067200;
+    bool drifted = !atomic_load(&s_sntp_synced) && (cur < secs - 60 || cur > secs + 60);
+    if (!was_unset && !drifted) return false;
+
+    struct timeval tv = {.tv_sec = (time_t)secs, .tv_usec = 0};
+    if (settimeofday(&tv, NULL) != 0) return false;
+    ESP_LOGW(TAG, "system clock synced via HTTP Date (%s): %lld",
+             source ? source : "http", (long long)secs);
+    air_evtlog_record(AIR_EVT_CAT_NET, AIR_EVT_NET_TIME_SYNC, AIR_EVT_LVL_INFO,
+                      0, 0, was_unset ? 1 : 2, 0, 0, 0, 0, 0,
+                      source ? source : "http_date");
+    return true;
+}
+
+static void sntp_sync_cb(struct timeval *tv)
+{
+    (void)tv;
+    bool first = !atomic_exchange(&s_sntp_synced, true);
+    if (first) {
+        atomic_store(&s_log_sntp_pending, true);
+    }
+}
+
+static esp_err_t http_time_event_cb(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value &&
+        strcasecmp(evt->header_key, "Date") == 0) {
+        air_network_sync_clock_from_http_date(evt->header_value, "http_204");
+    }
+    return ESP_OK;
+}
+
+static void http_time_fallback_task(void *unused)
+{
+    (void)unused;
+    if (time(NULL) < 1704067200 && air_network_sta_connected() && air_network_work_begin()) {
+        esp_http_client_config_t cfg = {
+            .url = "http://connect.rom.miui.com/generate_204",
+            .method = HTTP_METHOD_HEAD,
+            .event_handler = http_time_event_cb,
+            .timeout_ms = 4000,
+            .buffer_size = 512,
+            .buffer_size_tx = 512,
+        };
+        esp_http_client_handle_t client = esp_http_client_init(&cfg);
+        if (client) {
+            esp_err_t err = esp_http_client_perform(client);
+            int status = (err == ESP_OK) ? esp_http_client_get_status_code(client) : 0;
+            if (status > 0) air_network_response_received();
+            esp_http_client_cleanup(client);
+        }
+        air_network_work_end();
+    }
+    if (time(NULL) < 1704067200) {
+        s_http_time_due_us = esp_timer_get_time() + 30000000LL;
+    } else {
+        s_http_time_due_us = 0;
+    }
+    atomic_store(&s_http_time_running, false);
+    vTaskDelete(NULL);
+}
 
 static void apply_sta_fast_hint(wifi_config_t *sta)
 {
@@ -148,7 +268,10 @@ static void probe_timeout(esp_ping_handle_t handle, void *unused)
     }
     if (broken) atomic_store(&s_recovery_pending, true);
     portEXIT_CRITICAL(&s_retry_lock);
-    if (broken) ESP_LOGW(TAG, "gateway probe failed 3 times; scheduling bounded STA recovery");
+    if (broken) {
+        ESP_LOGW(TAG, "gateway probe failed 3 times; scheduling bounded STA recovery");
+        atomic_store(&s_log_probe_fail_pending, true);
+    }
 }
 
 static void probe_end(esp_ping_handle_t handle, void *unused)
@@ -362,6 +485,11 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         portEXIT_CRITICAL(&s_retry_lock);
         if (s_sta_wanted && !air_network_suspended()) {
             ESP_LOGW(TAG, "station disconnected (reason %d)", event->reason);
+            portENTER_CRITICAL(&s_retry_lock);
+            s_log_disconn_pending = true;
+            s_log_disconn_reason = (int16_t)event->reason;
+            s_log_disconn_sched = scheduled;
+            portEXIT_CRITICAL(&s_retry_lock);
             if (!scheduled) {
                 /* Drop cached channel/BSSID on connection failure so the next retry
                    falls back to full all-channel scan if the router moved channels. */
@@ -392,17 +520,38 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         portEXIT_CRITICAL(&s_retry_lock);
         ESP_LOGI(TAG, "station ready, IP %s", s_sta_ip);
         wifi_ap_record_t ap = {0};
+        uint8_t ch = 0;
+        int rssi = 0;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.primary >= 1 && ap.primary <= 13 && ap.ssid[0]) {
+            ch = ap.primary;
+            rssi = ap.rssi;
             s_fast_channel = ap.primary;
             memcpy(s_fast_bssid, ap.bssid, 6);
             snprintf(s_fast_ssid, sizeof(s_fast_ssid), "%s", (const char *)ap.ssid);
             s_fast_valid = true;
         }
+        int64_t conn_us = s_connect_started_us ? (esp_timer_get_time() - s_connect_started_us) : 0;
+        uint16_t conn_ms = conn_us > 0 ? (uint16_t)((conn_us / 1000LL) > 65535LL ? 65535u : (conn_us / 1000LL)) : 0u;
+        s_connect_started_us = 0;
+        portENTER_CRITICAL(&s_retry_lock);
+        s_log_got_ip_pending = true;
+        s_log_got_ip_ch = ch;
+        s_log_got_ip_rssi = (int16_t)rssi;
+        s_log_got_ip_ms = conn_ms;
+        snprintf(s_log_got_ip_addr, sizeof(s_log_got_ip_addr), "%s", s_sta_ip);
+        portEXIT_CRITICAL(&s_retry_lock);
         if (!s_sntp_started) {
-            esp_sntp_config_t clock_config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+            esp_sntp_config_t clock_config = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(
+                3, ESP_SNTP_SERVER_LIST("ntp.aliyun.com", "ntp.tencent.com", "cn.pool.ntp.org"));
+            clock_config.sync_cb = sntp_sync_cb;
             esp_err_t clock_err = esp_netif_sntp_init(&clock_config);
             s_sntp_started = clock_err == ESP_OK;
             if (clock_err != ESP_OK) ESP_LOGW(TAG, "time sync start failed: %s", esp_err_to_name(clock_err));
+        }
+        if (time(NULL) < 1704067200) {
+            s_http_time_due_us = esp_timer_get_time() + 3000000LL;
+        } else {
+            s_http_time_due_us = 0;
         }
     }
 }
@@ -679,8 +828,55 @@ static bool scan_poll(void)
     return true;
 }
 
+static void flush_deferred_net_events(void)
+{
+    if (atomic_exchange(&s_log_sntp_pending, false)) {
+        air_evtlog_record(AIR_EVT_CAT_NET, AIR_EVT_NET_TIME_SYNC, AIR_EVT_LVL_INFO,
+                          0, 0, 0, 0, 0, 0, 0, 0, "sntp");
+    }
+    if (atomic_exchange(&s_log_probe_fail_pending, false)) {
+        air_evtlog_record_dedup(60000u, AIR_EVT_CAT_NET, AIR_EVT_NET_PROBE_FAIL, AIR_EVT_LVL_WARN,
+                                0, 0, 3, (int16_t)air_network_rssi(), 0, 0, 0, "gw_ping_3x");
+    }
+    bool got_ip = false, disconn = false, disconn_sched = false;
+    uint8_t ip_ch = 0;
+    int16_t ip_rssi = 0, disconn_reason = 0;
+    uint16_t ip_ms = 0;
+    char ip_addr[16] = {0};
+    portENTER_CRITICAL(&s_retry_lock);
+    if (s_log_got_ip_pending) {
+        got_ip = true;
+        s_log_got_ip_pending = false;
+        ip_ch = s_log_got_ip_ch;
+        ip_rssi = s_log_got_ip_rssi;
+        ip_ms = s_log_got_ip_ms;
+        memcpy(ip_addr, s_log_got_ip_addr, sizeof(ip_addr));
+    }
+    if (s_log_disconn_pending) {
+        disconn = true;
+        s_log_disconn_pending = false;
+        disconn_reason = s_log_disconn_reason;
+        disconn_sched = s_log_disconn_sched;
+    }
+    portEXIT_CRITICAL(&s_retry_lock);
+    if (got_ip) {
+        char ip_det[24];
+        snprintf(ip_det, sizeof(ip_det), "ch%u %s", (unsigned)ip_ch, ip_addr);
+        air_evtlog_record(AIR_EVT_CAT_NET, AIR_EVT_NET_GOT_IP, AIR_EVT_LVL_INFO,
+                          0, 0, (int16_t)ip_ch, ip_rssi, 0, ip_ms,
+                          (uint16_t)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024u),
+                          0, ip_det);
+    }
+    if (disconn) {
+        air_evtlog_record_dedup(60000u, AIR_EVT_CAT_NET, AIR_EVT_NET_DISCONN, AIR_EVT_LVL_WARN,
+                                0, 0, disconn_reason, 0, (int32_t)disconn_reason, 0, 0,
+                                disconn_sched ? "sched_recover" : "sta_lost");
+    }
+}
+
 void air_network_poll(void)
 {
+    flush_deferred_net_events();
     if (scan_poll()) return;
     if (s_wifi_apply_pending) {
         /* disconnect completion is asynchronous. Keep the AP and retry from
@@ -756,6 +952,7 @@ void air_network_poll(void)
             }
         }
         ESP_LOGI(TAG, "station connecting now (fast=%d ch=%u)", s_fast_valid ? 1 : 0, (unsigned)s_fast_channel);
+        s_connect_started_us = esp_timer_get_time();
         esp_err_t err = esp_wifi_connect();
         if (err != ESP_OK) ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(err));
         if (err != ESP_OK) {
@@ -763,6 +960,13 @@ void air_network_poll(void)
             s_connect_deadline_us = 0;
             portEXIT_CRITICAL(&s_retry_lock);
             sta_retry_schedule();
+        }
+    }
+    if (s_sta_connected && s_http_time_due_us && esp_timer_get_time() >= s_http_time_due_us &&
+        time(NULL) < 1704067200 && !atomic_exchange(&s_http_time_running, true)) {
+        if (xTaskCreate(http_time_fallback_task, "http_time", 4096, NULL, 2, NULL) != pdPASS) {
+            atomic_store(&s_http_time_running, false);
+            s_http_time_due_us = esp_timer_get_time() + 15000000LL;
         }
     }
     network_probe_poll();

@@ -85,7 +85,9 @@ esptool --chip esp32c3 -p COMx -b 460800 --before usb_reset --after hard_reset \
   0x20000 luma_air.bin
 ```
 
-> **说明**：写入 `0x8000 partition-table.bin` 会同步更新分区表（例如启用末尾 `airlog` 128 KB 独立日志分区），**不会修改或擦除 `0x9000` NVS 分区**，原有 Wi-Fi、米家登录、HA 令牌与电池历史数据全部保留。
+> **说明**：写入 `0x8000 partition-table.bin` 会同步更新分区表（例如 `v1.0.5` 起启用末尾 `airlog` 128 KB 电池历史分区、`airevt` 128 KB 黑匣子事件日志分区与 `coredump` 64 KB 崩溃转储分区），**不会修改或擦除 `0x9000` NVS 分区**，原有 Wi-Fi、米家登录、HA 令牌、灯光配置与电池历史数据全部保留。
+>
+> **⚠️ 关于 `v1.0.5` 升级方式**：由于 `v1.0.5` 变更了分区表结构（schema `v2 → v3`），**无法通过 Wi-Fi / 局域网 OTA 升级**（OTA 仅写入 App 分区槽，不会更新 `0x8000` 分区表），从 `v1.0.4` 及更早版本升级时**必须通过 USB 刷写一次**（上述任一“保留配置”方式均可）。完成此次 USB 分区表升级后，后续同 schema 版本可继续使用 Wi-Fi OTA。
 
 > **提示**：macOS / Linux 下将 `COMx` 替换为 `/dev/cu.usbmodem*` 或 `/dev/ttyACM*`。
 

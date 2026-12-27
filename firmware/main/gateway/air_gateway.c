@@ -722,7 +722,8 @@ static void sensor_task(void *arg)
             led_refresh();
             if (sta) {
                 if (!s_rt->sntp_started) {
-                    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+                    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(
+                        3, ESP_SNTP_SERVER_LIST("ntp.aliyun.com", "ntp.tencent.com", "cn.pool.ntp.org"));
                     sntp.sync_cb = clock_sync;
                     esp_netif_sntp_init(&sntp);
                     s_rt->sntp_started = true;

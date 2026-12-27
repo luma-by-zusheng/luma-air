@@ -2,6 +2,7 @@
 #include "air_ha_delivery.h"
 #include "air_ha_lan.h"
 #include "air_event.h"
+#include "air_evtlog.h"
 #include "air_config.h"
 #include "air_product.h"
 #include <stdatomic.h>
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "air_network.h"
 #include "air_battery.h"
@@ -73,6 +75,11 @@ static char s_webhook_response[512];
 
 static esp_err_t capture_response(esp_http_client_event_t *event)
 {
+    if (event->event_id == HTTP_EVENT_ON_HEADER && event->header_key && event->header_value &&
+        strcasecmp(event->header_key, "Date") == 0) {
+        (void)air_network_sync_clock_from_http_date(event->header_value, "ha_hdr");
+        return ESP_OK;
+    }
     if (event->event_id != HTTP_EVENT_ON_DATA) return ESP_OK;
     response_capture_t *capture = event->user_data;
     if (!capture || !event->data || event->data_len <= 0) return ESP_OK;
@@ -1205,12 +1212,24 @@ static void key_worker(void *unused)
             continue;
         }
         int64_t started_us = esp_timer_get_time();
+        uint16_t trace = air_evtlog_trace_for_feedback(event.feedback);
+        int16_t kg = (int16_t)((event.key + 1) * 10 + (int)event.gesture);
         delivery_config(config, event.key, event.gesture);
-        if (!config->webhook_id[0]) { air_led_finish(event.feedback, AIR_LED_RESULT_FAILED); air_network_work_end(); continue; }
+        if (!config->webhook_id[0]) {
+            air_led_finish(event.feedback, AIR_LED_RESULT_FAILED);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_WARN,
+                              trace, 0, kg, (int16_t)(event.route * 100 + AIR_LED_RESULT_FAILED),
+                              0, 0, 0, AIR_ACT_RES_EMPTY_PROG, "ha_no_webhook");
+            air_network_work_end();
+            continue;
+        }
         if (!air_event_current(&event.identity) || event.route != air_ha_route()) {
             atomic_fetch_add(&s_expired, 1);
             s_state = "event_expired";
             air_led_finish(event.feedback, AIR_LED_RESULT_FAILED);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_WARN,
+                              trace, 0, kg, (int16_t)(event.route * 100 + AIR_LED_RESULT_FAILED),
+                              0, 0, 0, AIR_ACT_RES_EXPIRED, "ha_expired");
             air_network_work_end();
             continue;
         }
@@ -1218,6 +1237,9 @@ static void key_worker(void *unused)
             ++s_failed;
             s_state = "wifi_offline";
             air_led_finish(event.feedback, AIR_LED_RESULT_FAILED);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_WARN,
+                              trace, 0, kg, (int16_t)(event.route * 100 + AIR_LED_RESULT_FAILED),
+                              0, 0, 0, AIR_ACT_RES_WIFI_OFFLINE, "ha_wifi_offline");
             air_network_work_end();
             continue;
         }
@@ -1287,11 +1309,20 @@ static void key_worker(void *unused)
             ++s_sent;
             s_state = "linked";
             air_led_finish(event.feedback, AIR_LED_RESULT_SENT);
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_INFO,
+                              trace, 0, kg, (int16_t)(event.route * 100 + AIR_LED_RESULT_SENT),
+                              0, s_last_total_ms > 65535u ? 65535u : (uint16_t)s_last_total_ms,
+                              0, AIR_ACT_RES_OK, "ha_ok");
         } else {
             ++s_failed;
             s_state = "delivery_failed";
             air_led_finish(event.feedback, AIR_LED_RESULT_UNCERTAIN);
             ESP_LOGW(TAG, "HA webhook delivery failed");
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_DONE, AIR_EVT_LVL_ERR,
+                              trace, 0, kg, (int16_t)(event.route * 100 + AIR_LED_RESULT_UNCERTAIN),
+                              -1, s_last_total_ms > 65535u ? 65535u : (uint16_t)s_last_total_ms,
+                              0, AIR_ACT_RES_DELIVERY_FAIL,
+                              !action_ok ? "ha_act_fail" : "ha_evt_fail");
         }
         air_network_work_end();
         primed = true;

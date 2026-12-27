@@ -90,6 +90,7 @@ idf_component_register(
         "air_ble_control.c"
         "air_ble_setup.c"
         "air_diag.c"
+        "air_evtlog.c"
         "air_access.c"
         "air_event.c"
         "air_lock.c"
@@ -127,7 +128,7 @@ idf_component_register(
         "gateway/gateway_mibeacon_core.c"
     INCLUDE_DIRS "." "${AIR_GENERATED_DIR}" "miio" "gateway"
     EMBED_FILES "${AIR_PAGE_GZ}" "${AIR_LED_GZ}" "${AIR_GW_PAGE_GZ}"
-    REQUIRES bootloader_support app_update esp_app_format esp_partition esp_pm bt esp_wifi esp_netif esp_event esp_http_server esp_http_client nvs_flash esp_adc esp_driver_gpio esp_driver_ledc esp_driver_usb_serial_jtag esp_timer mqtt json mbedtls lwip
+    REQUIRES bootloader_support app_update esp_app_format esp_partition esp_pm bt esp_wifi esp_netif esp_event esp_http_server esp_http_client nvs_flash esp_adc esp_driver_gpio esp_driver_ledc esp_driver_usb_serial_jtag esp_timer mqtt json mbedtls lwip espcoredump
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE GATEWAY_AIR_BOARD=1)

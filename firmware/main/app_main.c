@@ -15,6 +15,7 @@
 #include "air_battery.h"
 #include "air_battery_ocv.h"
 #include "air_diag.h"
+#include "air_evtlog.h"
 #include "air_config.h"
 #include "air_event.h"
 #include "air_access.h"
@@ -103,6 +104,7 @@ static RTC_DATA_ATTR air_deep_rtc_state_t s_deep_rtc;
 static TaskHandle_t s_main_task;
 static int s_deep_wake_key = -1;
 static int s_deep_wake_held_key = -1;
+static bool s_deep_wake_dispatching;
 #define AIR_IDLE_DEEP_SLEEP_DELAY_MS 120000u
 #define AIR_IDLE_DEEP_SLEEP_USB_CHECK_US 60000000ULL
 #define AIR_TEMP_BLE_WINDOW_US 180000000LL
@@ -385,6 +387,7 @@ static void wake_key_worker(void *unused)
                 continue;
             }
             bool sent = false;
+        air_wake_state_t last_state = {0};
         for (;;) {
             if (air_lock_active() || event.lock_epoch != air_lock_epoch()) break;
             bool local = air_offline_key_supported(event.key, event.gesture) ||
@@ -394,15 +397,33 @@ static void wake_key_worker(void *unused)
                 .station = air_network_sta_connected(),
                 .needs_mqtt = !local && event.route == AIR_ROUTE_MQTT,
                 .mqtt = air_mqtt_connected(),
-                .needs_time = !local && (event.gesture != AIR_KEY_SHORT || event.route != AIR_ROUTE_DIRECT),
+                /* Mijia syncs wall clock directly via HTTP Date headers while SNTP runs in parallel. */
+                .needs_time = !local && event.route != AIR_ROUTE_MIJIA &&
+                              (event.gesture != AIR_KEY_SHORT || event.route != AIR_ROUTE_DIRECT),
                 .clock = time(NULL) >= 1704067200,
             };
+            last_state = state;
             air_wake_action_t action = air_wake_action(event.created, power_now(), state);
             if (action == AIR_WAKE_DROP) break;
             if (action == AIR_WAKE_SEND) { sent = dispatch_wifi_key(event.key, event.gesture, event.feedback); break; }
             vTaskDelay(pdMS_TO_TICKS(50));
         }
-        if (!sent) air_led_finish(event.feedback, AIR_LED_RESULT_FAILED);
+        if (!sent) {
+            air_led_finish(event.feedback, AIR_LED_RESULT_FAILED);
+            uint32_t dur = power_now() - event.created;
+            uint16_t res = !last_state.station ? AIR_ACT_RES_WAKE_WIFI_TMO
+                : (last_state.needs_mqtt && !last_state.mqtt) ? AIR_ACT_RES_WAKE_MQTT_TMO
+                : (last_state.needs_time && !last_state.clock) ? AIR_ACT_RES_WAKE_CLK_TMO
+                : AIR_ACT_RES_EXPIRED;
+            const char *why = res == AIR_ACT_RES_WAKE_WIFI_TMO ? "wake_wifi_tmo"
+                : res == AIR_ACT_RES_WAKE_MQTT_TMO ? "wake_mqtt_tmo"
+                : res == AIR_ACT_RES_WAKE_CLK_TMO ? "wake_clk_tmo" : "wake_drop";
+            air_evtlog_record(AIR_EVT_CAT_ACTION, AIR_EVT_ACT_WAKE_DROP, AIR_EVT_LVL_ERR,
+                              air_evtlog_trace_for_feedback(event.feedback), 0,
+                              (int16_t)((event.key + 1) * 10 + (int)event.gesture),
+                              (int16_t)(event.route * 100 + AIR_LED_RESULT_FAILED),
+                              0, dur > 65535u ? 65535u : (uint16_t)dur, 0, res, why);
+        }
         atomic_fetch_sub(&s_wake_pending, 1);
     }
 }
@@ -415,19 +436,39 @@ static const char *key_gesture_name(air_key_gesture_t gesture)
 /* Hand one completed gesture to the radio path and paint its feedback. */
 static void send_key_event(int key, air_key_gesture_t gesture, uint32_t feedback)
 {
-    if (!air_event_accepting()) return;
+    int16_t kg = (int16_t)((key + 1) * 10 + (int)gesture);
+    uint8_t kflags = s_deep_wake_dispatching ? AIR_EVT_FLAG_DEEP_WAKE : 0;
+    if (!air_event_accepting()) {
+        air_evtlog_record(AIR_EVT_CAT_KEY, AIR_EVT_KEY_DROPPED, AIR_EVT_LVL_WARN,
+                          0, kflags, kg, AIR_KEY_DROP_LOW_BATT, 0, 0, 0, 0, "low_batt");
+        return;
+    }
     /* The lock hold is handled while pressed; its release is never an action. */
-    if (air_lock_active() || (air_lock_key() == (unsigned)key + 1 && gesture == AIR_KEY_LONG)) return;
+    if (air_lock_active() || (air_lock_key() == (unsigned)key + 1 && gesture == AIR_KEY_LONG)) {
+        if (air_lock_active()) {
+            air_evtlog_record(AIR_EVT_CAT_KEY, AIR_EVT_KEY_DROPPED, AIR_EVT_LVL_INFO,
+                              0, kflags, kg, AIR_KEY_DROP_LOCKED, 0, 0, 0, 0, "locked");
+        }
+        return;
+    }
     if (!s_ble_mode && (atomic_load(&s_wake_pending) || air_led_busy())) {
         ESP_LOGI(TAG, "Scene key %d ignored: action pending", key + 1);
+        uint16_t why = atomic_load(&s_wake_pending) ? AIR_KEY_DROP_PENDING : AIR_KEY_DROP_LED_BUSY;
+        air_evtlog_record(AIR_EVT_CAT_KEY, AIR_EVT_KEY_DROPPED, AIR_EVT_LVL_WARN,
+                          0, kflags, kg, (int16_t)why, 0, 0, 0, 0,
+                          why == AIR_KEY_DROP_PENDING ? "wake_pending" : "led_busy");
         return;
     }
     /* The configured battery query gesture is consumed by the device: it
        plays the level gauge once and is never routed anywhere. */
     if (air_led_battery_query(key, gesture)) {
         play_battery_query(key, gesture, feedback);
+        air_evtlog_record(AIR_EVT_CAT_KEY, AIR_EVT_KEY_BATT_QUERY, AIR_EVT_LVL_INFO,
+                          0, kflags, kg, 0, 0, 0, 0, 0, "batt_query");
         return;
     }
+    uint16_t trace = air_evtlog_next_trace();
+    air_evtlog_bind_feedback(feedback, trace);
     air_led_wait(feedback);
     bool sent = s_ble_mode ? air_ble_queue_key((unsigned)key, gesture, feedback)
                            : queue_wifi_key(key, gesture, feedback);
@@ -438,6 +479,12 @@ static void send_key_event(int key, air_key_gesture_t gesture, uint32_t feedback
     snprintf(s_last_action, sizeof(s_last_action), "key_%d_%s", key + 1, key_gesture_name(gesture));
     portEXIT_CRITICAL(&s_key_lock);
     ESP_LOGI(TAG, "Scene key %d %s (%s)", key + 1, key_gesture_name(gesture), sent ? "queued" : "offline");
+    air_evtlog_record(AIR_EVT_CAT_KEY, sent ? AIR_EVT_KEY_QUEUED : AIR_EVT_KEY_DROPPED,
+                      sent ? AIR_EVT_LVL_INFO : AIR_EVT_LVL_WARN,
+                      trace, kflags, kg,
+                      sent ? (int16_t)(s_ble_mode ? 9 : (int)air_ha_route()) : AIR_KEY_DROP_UNCONFIGURED,
+                      0, 0, (uint16_t)(air_network_sta_connected() ? 1 : 0), 0,
+                      sent ? (s_deep_wake_dispatching ? "deep_key" : "queued") : "not_ready");
 }
 
 extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
@@ -633,6 +680,12 @@ static void key_scan_task(void *unused)
                         suppress_release[i] = true;
                         double_wait[i] = 0;
                         ESP_LOGI(TAG, "Scene key %d ignored: action pending", i + 1);
+                        int16_t why = atomic_load(&s_wake_pending) ? AIR_KEY_DROP_PENDING
+                            : air_led_busy() ? AIR_KEY_DROP_LED_BUSY : AIR_KEY_DROP_OTHER_KEY;
+                        air_evtlog_record(AIR_EVT_CAT_KEY, AIR_EVT_KEY_DROPPED, AIR_EVT_LVL_WARN,
+                                          0, 0, (int16_t)((i + 1) * 10), why, 0, 0, 0, 0,
+                                          why == AIR_KEY_DROP_PENDING ? "scan_pending"
+                                          : why == AIR_KEY_DROP_LED_BUSY ? "scan_led_busy" : "scan_other_key");
                         continue;
                     }
                     if (!s_ble_mode) gesture_key = i;
@@ -895,6 +948,90 @@ static esp_err_t diagnostics_get(httpd_req_t *req)
     if (err == ESP_OK && used > 0) {
         err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
     }
+    if (err != ESP_OK) return err;
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static unsigned parse_limit_query(httpd_req_t *req, unsigned default_limit)
+{
+    unsigned limit = default_limit;
+    char query[64];
+    char val[16];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "limit", val, sizeof(val)) == ESP_OK) {
+        char *end = NULL;
+        long parsed = strtol(val, &end, 10);
+        if (end != val && *end == '\0' && parsed >= 0) limit = (unsigned)parsed;
+    }
+    return limit;
+}
+
+static esp_err_t events_csv_get(httpd_req_t *req)
+{
+    unsigned limit = parse_limit_query(req, 0);
+    no_cache(req);
+    httpd_resp_set_type(req, "text/csv; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=luma-air-events.csv");
+    esp_err_t err = httpd_resp_send_chunk(req, air_evtlog_csv_header(), HTTPD_RESP_USE_STRLEN);
+    unsigned count = air_evtlog_count();
+    unsigned start = (limit > 0 && limit < count) ? (count - limit) : 0;
+    char batch[512];
+    size_t used = 0;
+    for (unsigned i = start; err == ESP_OK && i < count; ++i) {
+        air_evt_rec_t rec;
+        char row[192];
+        if (!air_evtlog_get(i, &rec)) break;
+        int len = air_evtlog_format_csv(&rec, row, sizeof(row));
+        if (len < 0 || (size_t)len >= sizeof(row)) return ESP_FAIL;
+        if (used + (size_t)len > sizeof(batch)) {
+            err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+            used = 0;
+            if (err != ESP_OK) break;
+        }
+        memcpy(batch + used, row, (size_t)len);
+        used += (size_t)len;
+    }
+    if (err == ESP_OK && used > 0) err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+    if (err != ESP_OK) return err;
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t events_json_get(httpd_req_t *req)
+{
+    unsigned limit = parse_limit_query(req, 200u);
+    no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    unsigned count = air_evtlog_count();
+    unsigned start = (limit > 0 && limit < count) ? (count - limit) : 0;
+    char hdr[160];
+    int hlen = snprintf(hdr, sizeof(hdr),
+        "{\"ready\":%s,\"count\":%u,\"showing\":%u,\"capacity\":%u,\"coredump\":%s,\"events\":[",
+        air_evtlog_ready() ? "true" : "false", count, count - start,
+        air_evtlog_capacity(), air_evtlog_has_coredump() ? "true" : "false");
+    if (hlen < 0 || (size_t)hlen >= sizeof(hdr)) return ESP_FAIL;
+    esp_err_t err = httpd_resp_send_chunk(req, hdr, hlen);
+    char batch[512];
+    size_t used = 0;
+    unsigned emitted = 0;
+    for (unsigned i = start; err == ESP_OK && i < count; ++i) {
+        air_evt_rec_t rec;
+        char item[256];
+        if (!air_evtlog_get(i, &rec)) break;
+        int len = air_evtlog_format_json(&rec, item + (emitted ? 1 : 0),
+                                         sizeof(item) - (emitted ? 1 : 0));
+        if (len < 0 || (size_t)(len + (emitted ? 1 : 0)) >= sizeof(item)) return ESP_FAIL;
+        if (emitted) { item[0] = ','; ++len; }
+        if (used + (size_t)len > sizeof(batch)) {
+            err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+            used = 0;
+            if (err != ESP_OK) break;
+        }
+        memcpy(batch + used, item, (size_t)len);
+        used += (size_t)len;
+        ++emitted;
+    }
+    if (err == ESP_OK && used > 0) err = httpd_resp_send_chunk(req, batch, (ssize_t)used);
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, "]}", 2);
     if (err != ESP_OK) return err;
     return httpd_resp_send_chunk(req, NULL, 0);
 }
@@ -1272,7 +1409,7 @@ static void usb_setup_task(void *unused)
             int visible = led_rt.mode == AIR_LED_OFF && led_rt.red_mode >= 0 ? led_rt.red_mode : led_rt.mode;
             bool frame_known = air_led_mode_truth(visible, &frame_r, &frame_g, &frame_ov);
             uint32_t http_started = atomic_load(&s_http_started_ms);
-            printf("AIRCFG:STATUS role=remote ver=%s mijia=%d wifi=%d ip=%s mqtt=%d ble=%d sleep=%d pm=%d power_error=%d wifi_ps=%d heap=%lu largest=%lu ble_started=%d ble_ready=%d led=%d red=%d fr=%d,%d ov=%d red_channel=%u pwm=%lu,%lu led_lock=%d led_sleep=%d key_wake=%d usb=%d ble_link=%d http_ms=%lu ha_sync_ms=%lu http_path=%s key_stack=%lu wake_stack=%lu auto_lan_stack=%lu\n",
+            printf("AIRCFG:STATUS role=remote ver=%s mijia=%d wifi=%d ip=%s mqtt=%d ble=%d sleep=%d pm=%d power_error=%d wifi_ps=%d heap=%lu largest=%lu ble_started=%d ble_ready=%d led=%d red=%d fr=%d,%d ov=%d red_channel=%u pwm=%lu,%lu led_lock=%d led_sleep=%d key_wake=%d usb=%d ble_link=%d http_ms=%lu ha_sync_ms=%lu http_path=%s key_stack=%lu wake_stack=%lu auto_lan_stack=%lu evt=%u coredump=%d\n",
                    esp_app_get_description()->version, air_mijia_linked() ? 1 : 0,
                    air_network_sta_connected(), ip[0] ? ip : "none",
                    air_mqtt_connected(), s_ble_mode, air_network_suspended(), s_light_sleep, atomic_load(&s_power_fault),
@@ -1288,7 +1425,38 @@ static void usb_setup_task(void *unused)
                    (unsigned long)air_ha_sync_busy_ms(), atomic_load(&s_http_path),
                    (unsigned long)(s_key_task ? uxTaskGetStackHighWaterMark(s_key_task) : 0),
                    (unsigned long)(s_wake_key_task ? uxTaskGetStackHighWaterMark(s_wake_key_task) : 0),
-                   (unsigned long)air_offline_key_stack_free_min());
+                   (unsigned long)air_offline_key_stack_free_min(),
+                   air_evtlog_count(), air_evtlog_has_coredump() ? 1 : 0);
+            fflush(stdout);
+            continue;
+        }
+        if (strcmp(line, "EVENTS") == 0 || strncmp(line, "EVENTS ", 7) == 0) {
+            unsigned count = air_evtlog_count();
+            unsigned limit = 80u;
+            if (strncmp(line, "EVENTS ", 7) == 0) {
+                const char *arg = line + 7;
+                if (strcmp(arg, "ALL") == 0 || strcmp(arg, "all") == 0) {
+                    limit = 0u;
+                } else {
+                    char *end = NULL;
+                    long parsed = strtol(arg, &end, 10);
+                    if (end != arg && *end == '\0' && parsed > 0) limit = (unsigned)parsed;
+                }
+            }
+            unsigned start = (limit > 0u && limit < count) ? (count - limit) : 0u;
+            printf("AIREVT:BEGIN count=%u showing=%u capacity=%u ready=%d coredump=%d\n",
+                   count, count - start, air_evtlog_capacity(),
+                   air_evtlog_ready() ? 1 : 0, air_evtlog_has_coredump() ? 1 : 0);
+            printf("AIREVT:%s", air_evtlog_csv_header());
+            for (unsigned i = start; i < count; ++i) {
+                air_evt_rec_t rec;
+                char row[192];
+                if (!air_evtlog_get(i, &rec)) break;
+                int len = air_evtlog_format_csv(&rec, row, sizeof(row));
+                if (len > 0 && (size_t)len < sizeof(row)) printf("AIREVT:%s", row);
+                if (((i - start) % 6u) == 5u) { fflush(stdout); vTaskDelay(pdMS_TO_TICKS(20)); }
+            }
+            puts("AIREVT:END");
             fflush(stdout);
             continue;
         }
@@ -2786,7 +2954,7 @@ static esp_err_t keepalive_post(httpd_req_t *req)
    the overflow failed start_web on every boot and every wake - which also
    set power_fault and blocked idle sleep for as long as the device ran.
    When adding an endpoint, bump this and the count log will confirm it. */
-#define AIR_WEB_URI_HANDLERS 70
+#define AIR_WEB_URI_HANDLERS 74
 static api_handler_t s_handlers[AIR_WEB_URI_HANDLERS];
 static const char *s_handler_paths[AIR_WEB_URI_HANDLERS];
 static unsigned s_handler_count;
@@ -3247,6 +3415,8 @@ static esp_err_t start_web(void)
     const httpd_uri_t status = {.uri = "/api/status", .method = HTTP_GET, .handler = status_get};
     const httpd_uri_t battery_trend = {.uri = "/api/battery/history", .method = HTTP_GET, .handler = battery_history_get};
     const httpd_uri_t diagnostics = {.uri = "/api/diagnostics.csv", .method = HTTP_GET, .handler = diagnostics_get};
+    const httpd_uri_t events_csv = {.uri = "/api/events.csv", .method = HTTP_GET, .handler = events_csv_get};
+    const httpd_uri_t events_json = {.uri = "/api/events.json", .method = HTTP_GET, .handler = events_json_get};
     const httpd_uri_t led_runtime = {.uri = "/api/led/runtime", .method = HTTP_GET, .handler = led_runtime_get};
     const httpd_uri_t led = {.uri = "/api/led", .method = HTTP_POST, .handler = led_post};
     const httpd_uri_t settings = {.uri = "/api/config", .method = HTTP_GET, .handler = config_get};
@@ -3284,6 +3454,8 @@ static esp_err_t start_web(void)
     WEB_REGISTER(server, &led_runtime, "register LED runtime");
     WEB_REGISTER(server, &battery_trend, "register battery trend");
     WEB_REGISTER(server, &diagnostics, "register 48-hour diagnostic CSV");
+    WEB_REGISTER(server, &events_csv, "register black-box event CSV");
+    WEB_REGISTER(server, &events_json, "register black-box event JSON");
     WEB_REGISTER(server, &led, "register LED control");
     WEB_REGISTER(server, &settings, "register settings");
     WEB_REGISTER(server, &wifi, "register Wi-Fi settings");
@@ -3326,6 +3498,10 @@ static void battery_reserve_sleep(void)
 {
     /* Charger status is on GPIO6/7, outside the C3's deep-sleep wake pins.
        Keep CE at its saved level and check for input power on timer wake. */
+    air_batt_status_t batt = {0};
+    air_battery_get(&batt);
+    air_evtlog_record(AIR_EVT_CAT_SLEEP, AIR_EVT_SLEEP_RESERVE, AIR_EVT_LVL_WARN,
+                      0, 0, (int16_t)batt.mv_smooth, (int16_t)batt.percent, 0, 0, 0, 0, "reserve_sleep");
     s_battery_reserve = true;
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     air_battery_hold_charge_for_deep_sleep();
@@ -3381,6 +3557,8 @@ static void idle_deep_sleep(void)
     s_deep_rtc.last_mv = (int16_t)batt.mv_smooth;
     s_deep_rtc.last_state = batt.state;
     ESP_LOGI(TAG, "idle deep sleep: 3-key GPIO wake + 60s USB check + hourly log");
+    air_evtlog_record(AIR_EVT_CAT_SLEEP, AIR_EVT_SLEEP_DEEP, AIR_EVT_LVL_INFO,
+                      0, 0, (int16_t)batt.mv_smooth, (int16_t)batt.percent, 0, 0, 0, 0, "idle_deep");
     reenter_idle_deep_sleep();
 }
 
@@ -3533,8 +3711,11 @@ void app_main(void)
     }
     if (err == ESP_OK) {
         air_diag_init();
+        air_evtlog_init();
+        uint32_t deep_sleep_min_logged = 0;
         if (s_deep_rtc.magic == AIR_DEEP_LOG_RTC_MAGIC &&
             (s_deep_rtc.active || s_deep_rtc.count > 0 || s_deep_rtc.pending_discharge_min > 0)) {
+            deep_sleep_min_logged = s_deep_rtc.total_sleep_min;
             for (unsigned i = 0; i < s_deep_rtc.count; ++i) {
                 (void)air_diag_append_point(&s_deep_rtc.samples[i]);
             }
@@ -3545,8 +3726,6 @@ void app_main(void)
             s_deep_rtc.count = 0;
             s_deep_rtc.pending_discharge_min = 0;
         }
-    }
-    if (err == ESP_OK) {
         usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 512, .rx_buffer_size = 512};
         esp_err_t usb_err = usb_serial_jtag_driver_install(&usb);
         if (usb_err == ESP_OK) {
@@ -3560,6 +3739,30 @@ void app_main(void)
         if (CONFIG_LUMA_WIFI_PRODUCT) {
             esp_err_t mj_err = air_mijia_load();
             if (mj_err != ESP_OK) ESP_LOGW(TAG, "saved Mijia link unavailable: %s", esp_err_to_name(mj_err));
+        }
+        {
+            air_batt_status_t boot_batt = {0};
+            air_battery_get(&boot_batt);
+            int rst = (int)esp_reset_reason();
+            int wcause = (int)esp_sleep_get_wakeup_cause();
+            char boot_det[24];
+            snprintf(boot_det, sizeof(boot_det), "k%d slp%lum r%d",
+                     s_deep_wake_key >= 0 ? s_deep_wake_key + 1 : 0,
+                     (unsigned long)deep_sleep_min_logged,
+                     (int)air_ha_route());
+            air_evtlog_record(AIR_EVT_CAT_BOOT, AIR_EVT_BOOT_START,
+                              (rst == ESP_RST_PANIC || rst == ESP_RST_INT_WDT ||
+                               rst == ESP_RST_TASK_WDT || rst == ESP_RST_WDT ||
+                               rst == ESP_RST_BROWNOUT) ? AIR_EVT_LVL_ERR : AIR_EVT_LVL_INFO,
+                              0, idle_deep_wake ? AIR_EVT_FLAG_DEEP_WAKE : 0,
+                              (int16_t)rst, (int16_t)wcause, 0, 0,
+                              (uint16_t)(boot_batt.mv_smooth > 0 ? boot_batt.mv_smooth : 0),
+                              (uint16_t)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024u),
+                              boot_det);
+            if (air_evtlog_has_coredump()) {
+                air_evtlog_record(AIR_EVT_CAT_BOOT, AIR_EVT_BOOT_COREDUMP, AIR_EVT_LVL_ERR,
+                                  0, 0, (int16_t)rst, 0, 0, 0, 0, 0, "coredump_in_flash");
+            }
         }
         air_ble_control_handler(ble_control_command);
         s_ble_mode = s_config.ble_only;
@@ -3641,7 +3844,9 @@ void app_main(void)
         } else {
             uint32_t fb = air_led_begin();
             if (!s_ble_mode) request_network_wake();
+            s_deep_wake_dispatching = true;
             send_key_event(wk, AIR_KEY_SHORT, fb);
+            s_deep_wake_dispatching = false;
         }
     }
     if (xTaskCreate(key_scan_task, "key_scan", key_task_stack, NULL, 5, &s_key_task) != pdPASS)
@@ -3996,6 +4201,8 @@ void app_main(void)
                 if (s_web) { httpd_stop(s_web); s_web = NULL; }
                 air_led_set_sleeping(true);
                 ESP_LOGI(TAG, "Wi-Fi sleeping; press a key or use USB WAKE");
+                air_evtlog_record(AIR_EVT_CAT_SLEEP, AIR_EVT_SLEEP_WIFI_OFF, AIR_EVT_LVL_INFO,
+                                  0, 0, (int16_t)batt.mv_smooth, (int16_t)batt.percent, 0, 0, 0, 0, "wifi_idle");
             } else if (sleep_err != ESP_ERR_INVALID_STATE) {
                 atomic_store(&s_power_fault, true);
                 ESP_LOGE(TAG, "Wi-Fi sleep failed: %s", esp_err_to_name(sleep_err));
