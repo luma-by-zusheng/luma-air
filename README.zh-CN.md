@@ -56,7 +56,7 @@ luma-air/
 ## 快速上手（DIY 复刻流程）
 
 1. **制作主板**：前往 [`hardware/`](./hardware/README.md)，直接上传 `manufacturing/` 中的 Gerber / `BOM_JLC` / `CPL_JLC` 到嘉立创（单面经济型 SMT），或使用立创 EDA 专业版打开 `source/Luma_Air_Rev1.eprj2` 二次修改。
-2. **打印外壳**：前往 [`enclosure/`](./enclosure/README.md)，用 Bambu Studio / OrcaSlicer 打开 `Luma_Air_Enclosure.3mf`（或使用 `stl/` 中的单件模型），推荐使用 PETG 打印；准备 4 颗 `M2.5×15` 螺丝与 `402764`（`900 mAh`）带 `JST SH1.0-2P` 插头的锂电池。
+2. **打印外壳**：前往 [`enclosure/`](./enclosure/README.md)，内置两套开箱即切的 3MF 工程——标准版 `Luma_Air_Enclosure.3mf`（推荐 PLA Metal / Matte，含平齐嵌入式图标）与半透明专版 `Luma_Air_Enclosure_PETG_Translucent.3mf`（推荐充分烘干后的半透明 PETG），也可使用 `stl/` 独立模型。准备 4 颗 `M2.5×15` 螺丝与 `402764`（`900 mAh`）带 `JST SH1.0-2P` 插头的锂电池。
    > **重要安全提示**：主板电池座无防反接保护，插电池前务必用万用表确认 **`Pin 1 = BAT+（红线）`**、**`Pin 2 = GND（黑线）`**！
 3. **烧录固件**：用 USB-C 数据线连接电脑，打开 [Chrome 网页一键刷机工具](https://luma.zusheng.cc/air/flash/) 直接写入；或参考 [`docs/flashing.md`](./docs/flashing.md) 从 [Releases](https://github.com/luma-by-zusheng/luma-air/releases) 下载 `.bin` 使用 `esptool` 刷写，也可自行用 ESP-IDF 5.5 编译 [`firmware/`](./firmware/README.md)。
 4. **配网与使用**：参考 [`docs/setup-and-modes.md`](./docs/setup-and-modes.md) 与 [`docs/buttons-and-leds.md`](./docs/buttons-and-leds.md) 连接家庭 Wi-Fi，绑定米家 / Home Assistant / 局域网设备或一键切换为蓝牙网关。

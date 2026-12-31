@@ -56,7 +56,7 @@ luma-air/
 ## Quick Start (DIY Build)
 
 1. **Fabricate the PCB**: Open [`hardware/`](./hardware/README.md) and upload `manufacturing/` (Gerber + `BOM_JLC` + `CPL_JLC`) for single-side economic SMT, or edit `source/Luma_Air_Rev1.eprj2` in EasyEDA Pro.
-2. **Print the Enclosure**: Open [`enclosure/`](./enclosure/README.md) and slice `Luma_Air_Enclosure.3mf` (PETG recommended) or individual `stl/` meshes. Prepare 4× `M2.5×15` screws and a `402764` (`900 mAh`) LiPo battery with a `JST SH1.0-2P` plug.
+2. **Print the Enclosure**: Open [`enclosure/`](./enclosure/README.md) and choose between two pre-plated 3MF profiles — `Luma_Air_Enclosure.3mf` (Standard PLA Metal/Matte with flush inlaid icons) or `Luma_Air_Enclosure_PETG_Translucent.3mf` (Translucent PETG edition) — or slice individual `stl/` meshes. Prepare 4× `M2.5×15` screws and a `402764` (`900 mAh`) LiPo battery with a `JST SH1.0-2P` plug.
    > **Safety Warning**: The battery header has no reverse-polarity protection. Always verify **`Pin 1 = BAT+ (Red)`** and **`Pin 2 = GND (Black)`** with a multimeter before plugging in the battery.
 3. **Flash Firmware**: Connect via USB-C and use the [Chrome Web Serial Flasher](https://luma.zusheng.cc/air/flash/), download prebuilt binaries from [Releases](https://github.com/luma-by-zusheng/luma-air/releases), or build [`firmware/`](./firmware/README.md) from source with ESP-IDF 5.5 (see [`docs/flashing.md`](./docs/flashing.md)).
 4. **Configure & Enjoy**: Follow [`docs/setup-and-modes.md`](./docs/setup-and-modes.md) and [`docs/buttons-and-leds.md`](./docs/buttons-and-leds.md) to join Wi-Fi, link your smart home, or switch into BLE Gateway mode.
